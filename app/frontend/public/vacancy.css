@@ -134,6 +134,17 @@
   color: var(--text);
   border-color: #91a39a;
 }
+.vacancy-report .report-next-step { margin-bottom: 4px; }
+.report-next-step .report-explanations { margin-top: 0; }
+.report-next-step [data-next-step-result] { overflow-wrap: anywhere; }
+.vacancy-listed-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 9px 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
 .report-why { margin-top: 25px; }
 .report-subhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 11px; }
 .report-subhead small { color: var(--muted); }

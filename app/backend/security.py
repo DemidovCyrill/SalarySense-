@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import Request, Response
 
 from .config import Settings
-from .model import new_session
+from .model import add_learning_checks, new_session, remove_demo_data
 from .store import SessionStore
 
 SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -42,9 +42,12 @@ class SessionService:
         raw = request.cookies.get(self.settings.cookie_name, "")
         state = self.store.get(raw) if SESSION_ID.match(raw) else None
         if state is not None:
+            if not self.settings.demo_fixtures:
+                remove_demo_data(state)
+            add_learning_checks(state)
             return raw, state, False
         session_id = uuid.uuid4().hex
-        state = new_session(sample=True)
+        state = new_session(self.settings.demo_fixtures, demo_fixtures=self.settings.demo_fixtures)
         return session_id, state, True
 
     def rotate(self, request: Request) -> tuple[str, dict[str, Any]]:
@@ -53,7 +56,7 @@ class SessionService:
         if old:
             self.store.delete(old)
         session_id = uuid.uuid4().hex
-        state = new_session(sample=False)
+        state = new_session(sample=False, demo_fixtures=self.settings.demo_fixtures)
         return session_id, state
 
     def commit(self, request: Request, response: Response, state: dict[str, Any]) -> None:

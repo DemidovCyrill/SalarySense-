@@ -1,7 +1,23 @@
-import { badge, button, date, empty, escape as e, heading, icon, materialStatus, option, selectControl } from './ui.js';
+import { badge, button, date, empty, escape as e, heading, icon, materialStatus, option, safeUrl, selectControl } from './ui.js';
 
 const categories = { criterion:'Критерий', quiz:'Банк вопросов' };
 const materialTitle = item => item.level ?? item.title ?? item.topic;
+
+function quizDraftForm(data, roleFilter) {
+  if (data.knowledgeMode !== 'rag') return '';
+  const groups = data.roles.filter(role => roleFilter === 'all' || role.id === roleFilter).map(role => {
+    const eligible = role.skillIds;
+    return eligible.length ? `<optgroup label="${e(role.name)}">${eligible.map(id => option(`${role.id}/${id}`,'',data.skills[id].name)).join('')}</optgroup>` : '';
+  }).join('');
+  if (!groups) return '';
+  return `<details class="source-details editor-quiz-draft">
+    <summary>Составить тест из базы знаний</summary>
+    <form id="quiz-draft-form" class="editor-draft-form">
+      <label class="form-field"><span>Роль и навык</span>${selectControl('name="target" required',option('','','Выбрать навык') + groups)}</label>
+      <button type="submit" class="button secondary">Составить черновик</button>
+    </form>
+  </details>`;
+}
 
 export function editorPage(state) {
   const { data, materials, materialView } = state;
@@ -17,6 +33,7 @@ export function editorPage(state) {
         <div class="form-field"><label for="editor-role">Роль</label>${selectControl('id="editor-role" data-material-filter="role"',option('all',materialView.role,'Все роли') + data.roles.map(role => option(role.id,materialView.role,role.name)).join(''))}</div>
         <div class="form-field"><label for="editor-type">Тип материала</label>${selectControl('id="editor-type" data-material-filter="type"',option('all',materialView.type,'Все материалы') + Object.entries(categories).map(([id,name]) => option(id,materialView.type,name)).join(''))}</div>
       </div>
+      ${quizDraftForm(data,materialView.role)}
       ${visible.length ? `<div class="editor-columns" aria-hidden="true"><span>Материал</span><span>Тип</span><span>Версия</span><span>Статус</span><span></span></div>
       <ul class="editor-registry">${visible.map(item => {
         const role = data.roles.find(role => role.id === item.roleId);
@@ -32,15 +49,15 @@ export function editorPage(state) {
     </section></div>`;
 }
 
-function questionFields(questions) {
-  return `<p class="muted">Укажи верный вариант для каждого вопроса, где изменился список ответов.</p>
-    ${questions.map(({ text,area,options },index) => `<fieldset class="stack compact-stack editor-question">
-      <legend>Вопрос ${index + 1}</legend>
+function questionFields(questions, needsReview) {
+  return `<p class="muted">${needsReview ? 'Сверь вопросы с источниками и укажи правильный вариант каждого ответа.' : 'Укажи верный вариант для каждого вопроса, где изменился список ответов.'}</p>
+    ${questions.map(({ text,area,options,sourceId },index) => `<fieldset class="stack compact-stack editor-question">
+      <legend>Вопрос ${index + 1}${sourceId ? ` · ${e(sourceId)}` : ''}</legend>
       <label class="form-field">Формулировка<textarea name="question-${index}" rows="2" maxlength="800" required>${e(text)}</textarea></label>
       <label class="form-field">Тема в результате<input name="area-${index}" value="${e(area)}" maxlength="160" required></label>
       ${options.map((value,position) => `<label class="form-field">Вариант ${position + 1}<input name="option-${index}-${position}" value="${e(value)}" maxlength="200" required></label>`).join('')}
       <div class="form-field"><label for="answer-${index}">Верный вариант</label>${selectControl(`id="answer-${index}" name="answer-${index}"`,
-        option('','','Сохранить прежний ключ') + options.map((_,position) => option(String(position),'',String(position + 1))).join(''))}</div>
+        option('','',needsReview ? 'Выбрать вариант' : 'Сохранить прежний ключ') + options.map((_,position) => option(String(position),'',String(position + 1))).join(''))}</div>
     </fieldset>`).join('')}`;
 }
 
@@ -68,6 +85,13 @@ export function materialDialog(material, data) {
       <div class="material-meta">${badge(...materialStatus(material.status))}<span>Версия ${e(material.version)} · ${date(material.date)}</span></div></div>
       <button class="icon-button" type="button" data-action="close-dialog" aria-label="Закрыть">${icon('x')}</button>
     </header>
+    ${material.sources?.length ? `<section class="stack compact-stack"><h3>Источники вопросов</h3>${material.sources.map(source => {
+      const url = safeUrl(source.url);
+      const license = safeUrl(source.licenseUrl);
+      return `<details class="source-details"><summary>${e(source.id)} · ${e(source.title)} · ${e(source.version)}</summary>
+        <blockquote>${e(source.fragment)}</blockquote>${url ? `<a class="text-link" href="${e(url)}">Открыть оригинал</a>` : ''}
+        ${license ? ` · <a class="text-link" href="${e(license)}">CC BY-SA 4.0</a>` : ''}</details>`;
+    }).join('')}</section>` : ''}
     ${isDraft ? `<form id="material-form" class="stack compact-stack" autocomplete="off">
       <fieldset class="stack compact-stack material-fields">
         <legend>Источник и права</legend>
@@ -76,7 +100,7 @@ export function materialDialog(material, data) {
       </fieldset>
       <fieldset class="stack compact-stack material-fields">
         <legend>${isQuiz ? 'Вопросы' : 'Критерии оценки'}</legend>
-        ${isQuiz ? questionFields(material.questions) : material.content.map(({ dimension,text },index) => `<label class="form-field">${e(dimension)}<textarea name="text-${index}" rows="2" maxlength="1000" required>${e(text)}</textarea></label>`).join('')}
+        ${isQuiz ? questionFields(material.questions,material.answersReviewed === false) : material.content.map(({ dimension,text },index) => `<label class="form-field">${e(dimension)}<textarea name="text-${index}" rows="2" maxlength="1000" required>${e(text)}</textarea></label>`).join('')}
       </fieldset>
       <div class="actions material-actions"><button class="button secondary" type="submit">Сохранить черновик</button>${controls.draft}</div>
     </form>` : `<div class="stack compact-stack">

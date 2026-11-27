@@ -68,3 +68,7 @@
   .editor-open { gap: 3px; padding-inline: 6px; }
   .material-details > div { grid-template-columns: 1fr; gap: 3px; }
 }
+.editor-quiz-draft { padding-block: 6px 14px; }
+.editor-quiz-draft summary { min-height: 40px; padding-block: 10px; }
+.editor-draft-form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+.editor-draft-form .form-field { flex: 1 1 280px; max-width: 420px; min-width: 0; }

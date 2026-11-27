@@ -2,7 +2,7 @@ import {
   back, badge, button, callout, date, empty, escape as e, heading, icon, link, money,
   number, option, options, percent, safeUrl, salaryText, selectControl, status,
 } from './ui.js';
-import { fill, histogram, modeBadge } from './overview.js';
+import { fill, histogram } from './overview.js';
 
 const vacancyStatuses = [
   ['active','Активные'], ['','Все статусы'], ['stale','Устаревшие'], ['archived','Архивные'],
@@ -20,17 +20,30 @@ function marketFilters({ data, mode }) {
   return [
     select('Регион','data-setting="region"',options(data.regions,region)),
     select('Формат работы','data-setting="format"',options(data.formats,format)),
-    select('Источник данных','data-market-mode',option('demo',mode,'Демонстрационные') + option('live',mode,'Реальные')),
+    data.snapshot.mode === 'demo' ? select('Источник данных','data-market-mode',option('demo',mode,'Демонстрационные') + option('live',mode,'Реальные')) : '',
   ].join('');
 }
 
-function sourceUnavailable() {
+function sourceUnavailable(demo) {
   return empty(
     'Источник вакансий недоступен',
-    'Здесь появятся реальные вакансии после подключения источника. Сейчас можно посмотреть демонстрационные данные.',
-    button('Показать демоданные','use-demo','primary'),
+    'Свежая выборка вакансий пока недоступна.',
+    demo ? button('Показать демоданные','use-demo','primary') : '',
     'brief',
   );
+}
+
+function sourceName(source) {
+  const url = safeUrl(source.url);
+  return url ? `<a href="${e(url)}">${e(source.source)}</a>` : e(source.source);
+}
+
+function salaryContext(salary) {
+  return [
+    salary.period === 'month' ? 'в месяц' : 'период не указан',
+    salary.tax === 'gross' ? 'до налогов' : salary.tax === 'net' ? 'на руки' : 'налоговый режим не указан',
+    !salary.currency && 'валюта не указана',
+  ].filter(Boolean).join(' · ');
 }
 
 function salaryPanel(market) {
@@ -40,7 +53,7 @@ function salaryPanel(market) {
     ['Пригодных вилок',salary.eligible],
     ['Без зарплаты',salary.missing],
     ['Только одна граница вилки',salary.oneSided],
-    ['Другой режим оплаты',salary.incompatible],
+    ['Несопоставимые или неуказанные условия оплаты',salary.incompatible],
   ];
   const offers = market.jobs.filter(job => job.status === 'active' && job.salary).slice(0,5);
   const accounting = salary.tax === 'gross' ? 'до налогов' : 'на руки';
@@ -61,7 +74,7 @@ function salaryPanel(market) {
     </details>
     ${salary.median == null && offers.length ? `<details class="source-details">
       <summary>Посмотреть отдельные предложения</summary>
-      <ul class="row-list offer-list">${offers.map(job => `<li class="list-row"><a href="#/vacancies/${e(job.id)}">${e(job.title)}</a><div><strong>${e(salaryText(job.salary))}</strong><small>${job.salary.tax === 'gross' ? 'до налогов' : 'на руки'}</small></div></li>`).join('')}</ul>
+      <ul class="row-list offer-list">${offers.map(job => `<li class="list-row"><a href="#/vacancies/${e(job.id)}">${e(job.title)}</a><div><strong>${e(salaryText(job.salary))}</strong><small>${salaryContext(job.salary)}</small></div></li>`).join('')}</ul>
     </details>` : ''}
   </section>`;
 }
@@ -69,7 +82,7 @@ function salaryPanel(market) {
 function frequencyPanel(market) {
   const { active, requirements } = market;
   return `<section class="frequency-panel">
-    <h2>Частые требования</h2>
+    <h2>${market.source?.mode === 'live' ? 'Частые навыки в вакансиях' : 'Частые требования'}</h2>
     ${requirements.length ? `<ul class="frequency-list">${requirements.slice(0,8).map(item => `<li>
       <div><span>${e(item.skill)}</span><strong>${number(item.count)} <span>из ${number(active)}</span></strong></div>
       <span class="bar-track" aria-hidden="true">${fill(item.count / active * 100)}</span>
@@ -108,10 +121,11 @@ export function marketPage(state) {
       <summary>Условия выборки <span>${e(region)} · ${e(format)}</span></summary>
       <div class="filters market-filters">${marketFilters(state)}</div>
     </details>
-    ${marketStatus === 'source-unavailable' ? sourceUnavailable() : `
-      ${marketStatus === 'empty' ? empty('Активных вакансий нет','В этом регионе и формате выборка пуста. Измени условия поиска.',link('Открыть вакансии','#/vacancies','quiet')) : `<div class="market-insights">${salaryPanel(market)}${frequencyPanel(market)}</div>`}
+    ${marketStatus === 'source-unavailable' ? sourceUnavailable(state.data.snapshot.mode === 'demo') : `
+      ${source.stale ? callout('Выборка устарела','Открой список вакансий, чтобы посмотреть последний снимок.','amber','warning') : ''}
+      ${marketStatus === 'empty' ? empty('Активных вакансий нет',source.stale ? '' : 'В этом регионе и формате выборка пуста. Измени условия поиска.',link('Открыть вакансии','#/vacancies','quiet')) : `<div class="market-insights">${salaryPanel(market)}${frequencyPanel(market)}</div>`}
       <footer class="market-snapshot">
-        <p><strong>${source.mode === 'demo' ? 'Демонстрационные данные' : 'Реальные данные'}</strong> · ${e(source.source)} · обновлено ${date(source.date)}</p>
+        <p><strong>${source.mode === 'demo' ? 'Демонстрационные данные' : 'Реальные данные'}</strong> · ${sourceName(source)} · обновлено ${date(source.date)}</p>
         <p>Активных: <strong>${number(active)}</strong> · устаревших: <strong>${number(stale)}</strong> · архивных: <strong>${number(archived)}</strong></p>
       </footer>
       ${comparison(state)}`}
@@ -123,57 +137,51 @@ function filteredJobs(jobs, filters) {
   const matches = jobs.filter(job =>
     (!filters.status || job.status === filters.status) &&
     (!filters.level || job.level === filters.level) &&
-    (!query || [job.title,job.company,job.region,job.format].some(value => value?.toLocaleLowerCase('ru').includes(query))));
+    (!query || [job.title,job.company,job.region,job.format,...(job.listedSkills ?? [])].some(value => value?.toLocaleLowerCase('ru').includes(query))));
   const published = (a,b) => (b.published ?? '').localeCompare(a.published ?? '');
-  const salaryValue = job => job.salary?.min ?? job.salary?.max ?? -1;
+  const salaryValue = job => job.salary?.currency === 'RUB' ? job.salary.min ?? job.salary.max ?? -1 : -1;
   const ranking = {
-    newest:published, match:(a,b) => (b.match.profile ?? -1) - (a.match.profile ?? -1),
+    newest:published, match:(a,b) => (b.match.profile ?? b.matchedListedSkills?.length ?? -1)
+      - (a.match.profile ?? a.matchedListedSkills?.length ?? -1),
     verified:(a,b) => (b.match.verified ?? -1) - (a.match.verified ?? -1),
     salary:(a,b) => salaryValue(b) - salaryValue(a),
   };
   return matches.sort((a,b) => (ranking[filters.sort] ?? published)(a,b) || published(a,b));
 }
 
-export function vacancyResults({ market, vacancyFilters }) {
-  if (market.status === 'source-unavailable') return `<div class="card">${sourceUnavailable()}</div>`;
+export function vacancyResults({ market, vacancyFilters, data }) {
+  if (market.status === 'source-unavailable') return `<div class="card">${sourceUnavailable(data.snapshot.mode === 'demo')}</div>`;
   const jobs = filteredJobs(market.jobs,vacancyFilters);
   const source = market.source;
   const modeLabel = source.mode === 'demo' ? 'Демо' : 'Реальные данные';
   const metrics = `<div class="vacancy-results-head"><strong role="status">Найдено: ${number(jobs.length)}</strong>
-    <p><span class="vacancy-source-mode">${modeLabel}</span> · ${e(source.source)} · обновлено ${date(source.date)}</p></div>`;
+    <p><span class="vacancy-source-mode">${modeLabel}</span> · ${sourceName(source)} · обновлено ${date(source.date)}</p></div>`
+    + (source.stale ? callout('Выборка устарела','В фильтре «Статус» выбери «Устаревшие», чтобы открыть последний снимок.','amber','warning') : '');
   if (!jobs.length) {
     return metrics + `<div class="card">${empty('Вакансии не найдены','Измени поисковый запрос или условия. Регион и формат можно изменить в фильтрах.',button('Сбросить фильтры списка','reset-vacancy-filters'))}</div>`;
   }
-  return metrics + `<div class="vacancy-board card">
+  const scoreKey = vacancyFilters.sort === 'verified' ? 'verified' : 'profile';
+  const scoreLabel = scoreKey === 'verified' ? 'По проверкам' : 'По профилю';
+  const showScore = jobs.some(job => job.match[scoreKey] != null);
+  return metrics + `<div class="vacancy-board card${showScore ? ' has-score' : ''}">
     <div class="vacancy-column-head vacancy-columns" aria-hidden="true">
-      <span>Вакансия</span><span>Зарплата</span><span>По профилю</span><span>Проверено</span>
+      <span>Вакансия</span><span>Зарплата</span>${showScore ? `<span>${scoreLabel}</span>` : ''}
     </div>
-    <ol class="vacancy-list" role="list" aria-label="Найденные вакансии">${jobs.map(job => vacancyRow(job,source,vacancyFilters.status)).join('')}</ol>
+    <ol class="vacancy-list" role="list" aria-label="Найденные вакансии">${jobs.map(job => vacancyRow(job,showScore ? job.match[scoreKey] : null,scoreLabel)).join('')}</ol>
   </div>`;
 }
 
-function vacancyRow(job, source, selectedStatus) {
-  const titleId = `vacancy-title-${job.id}`;
-  const state = !selectedStatus || job.status !== 'active';
-  const conditions = [job.company,job.region,job.format,job.level].filter(Boolean).map(e).join(' · ');
-  const payPeriod = job.salary?.period === 'month' ? 'в месяц' : 'период источника';
-  const tax = job.salary?.tax === 'gross' ? 'до налогов' : 'на руки';
-  const gaps = job.match.gaps.map(e).join(', ');
-  const unknown = job.match.unknown.map(e).join(', ');
+function vacancyRow(job, score, scoreLabel) {
+  const conditions = [job.company,job.region,job.format].filter(Boolean).map(e).join(' · ');
   return `<li class="vacancy-list-item">
-    <a class="vacancy-row vacancy-columns" href="#/vacancies/${e(job.id)}" aria-labelledby="${e(titleId)}">
+    <a class="vacancy-row vacancy-columns" href="#/vacancies/${e(job.id)}">
       <div class="vacancy-row-identity">
-        <h2 id="${e(titleId)}">${e(job.title)}</h2>
+        <h2>${e(job.title)}</h2>
         <p>${conditions}</p>
-        ${state || job.mode !== source.mode ? `<div class="vacancy-row-states">${state ? badge(...status(job.status)) : ''}${job.mode !== source.mode ? modeBadge(job.mode) : ''}</div>` : ''}
+        ${job.status !== 'active' ? `<div class="vacancy-row-states">${badge(...status(job.status))}</div>` : ''}
       </div>
-      <div class="vacancy-row-pay"><span class="vacancy-row-label">Зарплата</span><strong>${e(job.salary ? salaryText(job.salary) : 'Не указана')}</strong>
-        ${job.salary ? `<small>${payPeriod} · ${tax}</small>` : ''}</div>
-      <div class="vacancy-row-score"><span class="vacancy-row-label">По профилю</span><strong>${percent(job.match.profile)}</strong></div>
-      <div class="vacancy-row-score"><span class="vacancy-row-label">Проверено</span><strong>${percent(job.match.verified)}</strong></div>
-      ${gaps || unknown ? `<div class="vacancy-row-notes">${gaps ? `<span class="vacancy-gaps"><b>Пробелы:</b> ${gaps}</span>` : ''}
-        ${unknown ? `<span><b>Неизвестно:</b> ${unknown}</span>` : ''}</div>` : ''}
-      <small class="vacancy-row-dates">${job.source !== source.source ? `${e(job.source)} · ` : ''}Опубликована ${date(job.published)} · Получена ${date(job.fetched)}</small>
+      <div class="vacancy-row-pay">${job.salary ? `<strong>${e(salaryText(job.salary))}</strong>` : '<span class="muted">Зарплата не указана</span>'}</div>
+      ${score == null ? '' : `<div class="vacancy-row-score"><span class="vacancy-row-label">${scoreLabel}</span><strong>${percent(score)}</strong></div>`}
     </a>
   </li>`;
 }
@@ -187,7 +195,8 @@ export function vacanciesPage(state) {
     <section class="vacancy-filter-panel" aria-label="Фильтры вакансий">
       <div class="vacancy-query">
         <label class="form-field vacancy-search"><span>Поиск по вакансиям</span><span class="input-icon">${icon('search',18)}<input type="search" data-vacancy-filter="search" value="${e(filters.search)}" placeholder="Должность, компания" autocomplete="off"></span></label>
-        ${select('Сортировка','data-vacancy-filter="sort"',vacancySorts.map(([id,name]) => option(id,filters.sort,name)).join(''))}
+        ${select('Сортировка','data-vacancy-filter="sort"',vacancySorts.map(([id,name]) =>
+          option(id,filters.sort,id === 'match' && data.snapshot.mode === 'live' ? 'По навыкам из профиля' : name)).join(''))}
       </div>
       <details class="vacancy-more-filters filter-disclosure" data-filter-group="vacancy"${state.vacancyFiltersOpen ? ' open' : ''}>
         <summary>Фильтры <span class="vacancy-filter-context">${e(filterContext)}</span></summary>
@@ -221,8 +230,8 @@ function workplace(job, { data }) {
   return `<section class="report-context-section">
     <h2>Условия вакансии</h2>
     <dl class="report-facts">
-      ${condition('Местоположение',job.region,job.format === 'Удалённо' ? ['Неизвестно','neutral'] : compare(region,job.region,data.regions[0]))}
-      ${condition('Формат работы',job.format,compare(format,job.format,data.formats[0]))}
+      ${condition('Местоположение',job.region || 'Не указано',job.format === 'Удалённо' ? ['Неизвестно','neutral'] : compare(region,job.region,data.regions[0]))}
+      ${condition('Формат работы',job.format || 'Не указан',compare(format,job.format,data.formats[0]))}
       ${condition('Язык',job.language ?? 'Не указан',['Неизвестно','neutral'])}
       ${condition('Разрешение на работу',job.authorization ?? 'Не указано',['Неизвестно','neutral'])}
     </dl>
@@ -232,6 +241,9 @@ function workplace(job, { data }) {
 
 function requirement(row, state, job) {
   const hasOutcome = row.checked.length > 0;
+  const jobIsRelevant = job.status === 'active' && state.role?.id === job.roleId;
+  const unknown = !row.declared && !hasOutcome;
+  const canAsk = jobIsRelevant && !unknown && row.mandatory && row.profileShare < 1 && state.data.knowledgeMode === 'rag';
   const check = state.data.checks.find(item => item.roleId === job.roleId && item.skillId === row.id && item.topic === row.topic);
   const checkPath = check ? `#/checks/start/${check.id}?${new URLSearchParams({ return:`#/vacancies/${job.id}` })}` : '';
   const assessment = [
@@ -244,9 +256,26 @@ function requirement(row, state, job) {
       <strong class="${row.verified > 0 ? 'has-evidence' : ''}">${assessment}</strong>
       ${hasOutcome ? `<ul class="report-evidence">${row.checked.map(item => `<li>${e(item.scope)} · ${number(item.correct)}/${number(item.total)} <small>${date(item.date)} · ${e(item.source)} · ${e(item.version)}</small></li>`).join('')}</ul>` : ''}
       <details class="source-details"><summary>Исходный фрагмент</summary><blockquote>${e(row.text)}</blockquote><p>${e(job.source)} · снимок ${e(job.snapshotVersion)}</p></details>
+      ${canAsk ? `<details class="source-details report-next-step" data-next-step="${e(row.id)}">
+        <summary>Как подтянуть<span class="sr-only"> ${e(row.skill)}</span></summary>
+        <div data-next-step-result tabindex="-1"></div>
+      </details>` : ''}
+      ${unknown && jobIsRelevant ? link('Уточнить опыт','#/skills','quiet') : ''}
       ${check && row.checkedShare < 1 && state.role?.id === job.roleId ? link('Пройти проверку',checkPath,'quiet') : ''}
     </div>
   </li>`;
+}
+
+export function nextStepContent(step) {
+  if (step.state === 'loading') return '<p class="muted" role="status">Ищем подходящий материал…</p>';
+  if (step.state === 'unavailable') return `<p class="muted" role="status">Совет временно недоступен.</p>
+    ${button('Повторить','retry-next-step','quiet')}`;
+  if (step.state === 'unknown') return '<p role="status">Уточни опыт в карте навыков, чтобы сравнить его с требованием.</p>';
+  if (step.state === 'not-applicable') return '<p role="status">Для этого требования совет сейчас не нужен.</p>';
+  if (step.state !== 'ready') return '<p role="status">По этой теме пока нет подходящего материала.</p>';
+  return citedExplanation({
+    state:'ready', sections:[{text:step.text,citationIds:step.sources.map(source => source.id)}], sources:step.sources,
+  });
 }
 
 function citedExplanation(explanation) {
@@ -286,17 +315,20 @@ export function vacancyPage(state) {
       <div class="report-identity">
         <p class="report-kicker">${vacancyMode}<span> · ${status(job.status)[0]}</span></p>
         <h1>${e(job.title)}</h1>
-        <p class="report-meta"><strong>${e(job.company)}</strong>${job.level ? ` · ${e(job.level)}` : ''} · ${e(job.region)} · ${e(job.format)}</p>
+        <p class="report-meta">${[job.company,job.level,job.region,job.format].filter(Boolean).map(e).join(' · ')}</p>
       </div>
       <div class="report-offer">
         <strong>${e(salaryText(job.salary))}</strong>
-        ${job.salary ? `<small>${job.salary.period === 'month' ? 'в месяц' : 'период источника'} · ${job.salary.tax === 'gross' ? 'до налогов' : 'на руки'}</small>` : ''}
+        ${job.salary ? `<small>${salaryContext(job.salary)}</small>` : ''}
         ${link('Подготовить письмо',`#/vacancies/${job.id}/letter`,'secondary')}
       </div>
     </header>
     ${job.status === 'stale' ? callout('Данные могли устареть','Сведения об этой вакансии получены из предыдущего снимка.','amber','warning') : ''}
     <section class="report-match" aria-labelledby="vacancy-match">
       <h2 id="vacancy-match">Совпадение с требованиями</h2>
+      ${job.mode === 'live' && !match.rows.length ? `<p class="muted">${job.matchedListedSkills?.length
+        ? `Навыки из твоего профиля: ${e(job.matchedListedSkills.join(', '))}.`
+        : 'Сравнение опирается на навыки, указанные в объявлении.'}</p>` : `
       ${match.profile == null ? `<div class="report-missing"><div><strong>Недостаточно данных о навыках</strong><p>Добавь навыки для этой роли или пройди проверку.</p></div>${profileAction}</div>` : ''}
       <div class="report-match-panel">
         <dl class="report-scores">
@@ -309,23 +341,26 @@ export function vacancyPage(state) {
           <p class="report-version">Версия расчёта ${e(match.version)}</p>
         </div>
       </div>
+      `}
     </section>
     <div class="report-content">
       <div class="report-findings">
         <section>
           <h2>Требования к навыкам</h2>
-          ${match.rows.length ? `<ul class="report-requirements">${match.rows.map(row => requirement(row,state,job)).join('')}</ul>` : '<p>Требования к навыкам пока не выделены.</p>'}
+          ${match.rows.length ? `<ul class="report-requirements">${match.rows.map(row => requirement(row,state,job)).join('')}</ul>`
+            : job.listedSkills?.length ? `<ul class="vacancy-listed-skills">${job.listedSkills.map(skill=>`<li>${e(skill)}</li>`).join('')}</ul>`
+            : '<p>Источник не указал навыки отдельным списком.</p>'}
         </section>
-        <section class="report-why">
+        ${job.mode === 'live' && !match.rows.length ? '' : `<section class="report-why">
           <div class="report-subhead"><h2>Почему такой результат</h2>${job.explanation?.mode === 'demo' ? '<small>Демо-разбор</small>' : ''}</div>
           ${citedExplanation(job.explanation)}
-        </section>
+        </section>`}
       </div>
       <aside class="report-context" aria-label="Сведения о вакансии">
         ${workplace(job,state)}
         <section class="report-context-section">
           <h2>О вакансии</h2>
-          <p>${e(job.summary)}</p>
+          ${job.summary ? `<p>${e(job.summary)}</p>` : ''}
           <dl class="report-facts">
             <div><dt>Источник</dt><dd>${e(job.source)}</dd></div>
             <div><dt>Опубликовано</dt><dd>${date(job.published)}</dd></div>

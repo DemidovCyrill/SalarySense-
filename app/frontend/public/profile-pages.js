@@ -28,7 +28,9 @@ const searchField = (action, value, label) => `
 export function renderRoleList(state) {
   const { data, role, direction = 'all', roleSearch = '' } = state;
   const visible = data.roles.filter(item => (direction === 'all' || item.direction === direction)
-    && matchSearch(roleSearch,[item.name,item.description,directionOf(data,item)?.name ?? '']));
+    && matchSearch(roleSearch,[
+      item.name,item.description,directionOf(data,item)?.name,data.esco?.occupations[item.id]?.title,
+    ]));
   if (!visible.length) return `<p class="roles-empty">Роли не найдены. Измени запрос или выбери другое направление.</p>`;
   return `<ul class="roles-list" role="list">${visible.map(item => {
     const category = directionOf(data,item);
@@ -83,8 +85,9 @@ export function renderSkillList(state) {
     const evidence = getEvidence(profile,skill.id);
     if (skillView === 'claimed' && claim === null) continue;
     if (skillView === 'checked' && !evidence.some(item => item.correct > 0)) continue;
-    if (!groups.has(skill.group)) groups.set(skill.group,[]);
-    groups.get(skill.group).push({ ...skill, claim, evidence });
+    const group = role.skillCounts ? 'Навыки по частоте' : skill.group;
+    if (!groups.has(group)) groups.set(group,[]);
+    groups.get(group).push({ ...skill, claim, evidence });
   }
   if (!groups.size) return empty('Навыки не найдены',skillSearch ? 'Попробуй другое название или синоним.' : 'Здесь появятся навыки с подходящим статусом.','','search');
   return [...groups].map(([group,items]) => `<section class="skill-group">
@@ -96,7 +99,9 @@ export function renderSkillList(state) {
       const experienceOptions = data.experience.map((label,rank) => option(String(rank),skill.claim === null ? '' : String(skill.claim),label));
       return `<li class="list-row skill-row">
         <div class="skill-details">
-          <strong>${e(skill.name)}</strong><p>${e(skill.description)}</p>
+          <strong>${e(skill.name)}</strong>
+          ${role.skillCounts ? `<p>Вакансий с навыком: ${role.skillCounts[skill.id] ?? 0}</p>` : ''}
+          ${skill.description ? `<p>${e(skill.description)}</p>` : ''}
           ${confirmed ? `<a class="text-link" href="${attemptHref(confirmed.id)}">Результат проверки: ${e(confirmed.scope)} · ${confirmed.correct} из ${confirmed.total}</a>`
             : latest ? '<p class="skill-evidence">Тема не подтверждена</p>' : ''}
         </div>
@@ -111,6 +116,18 @@ export function renderSkillList(state) {
   </section>`).join('');
 }
 
+function escoReference(esco, roleId) {
+  const occupation = esco?.occupations[roleId];
+  if (!occupation) return '';
+  const page = (kind, uri) => `https://esco.ec.europa.eu/en/classification/${kind}?uri=${encodeURIComponent(uri)}`;
+  return `<details class="source-details esco-reference">
+    <summary>Навыки по справочнику ESCO</summary>
+    <p>Близкая профессия в ESCO ${e(esco.version)} · <a class="text-link" lang="en" href="${page('occupation',occupation.uri)}">${e(occupation.title)}</a></p>
+    <ul class="esco-skills" lang="en">${occupation.skills.map(skill => `<li><a class="text-link" href="${page('skill',skill.uri)}">${e(skill.title)}</a></li>`).join('')}</ul>
+    <p class="esco-attribution" lang="en">${e(esco.attribution)}</p>
+  </details>`;
+}
+
 export function skillsPage(state) {
   const { data, role, skillView = 'all', skillSearch = '' } = state;
   if (!role) return needRole('Карта навыков','Добавь знакомые навыки и отметь, где ты их применял.');
@@ -122,6 +139,7 @@ export function skillsPage(state) {
       <p><strong>${declared} из ${role.skillIds.length}</strong> навыков заявлено <span aria-hidden="true">·</span> <strong>${verified}</strong> с проверенной темой</p>
       <div class="actions">${link('Проверки навыков','#/checks','quiet')}${link('Критерии уровней','#/levels','quiet')}</div>
     </div>
+    ${escoReference(data.esco, role.id)}
     <div class="skill-toolbar">
           ${searchField('skill-search',skillSearch,'Поиск по навыкам')}
           <div class="chips" role="group" aria-label="Фильтр карты навыков">

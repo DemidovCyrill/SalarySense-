@@ -44,7 +44,9 @@ class FakeClient:
         self.error = error
         self.calls: list[list[dict[str, str]]] = []
 
-    def complete(self, messages: list[dict[str, str]], temperature: float = 0.0) -> LlmReply:
+    def complete(
+        self, messages: list[dict[str, str]], temperature: float = 0.0, *, max_tokens: int | None = None
+    ) -> LlmReply:
         self.calls.append(messages)
         if self.error is not None:
             raise self.error

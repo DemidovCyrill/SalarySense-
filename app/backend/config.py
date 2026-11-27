@@ -59,6 +59,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     database_path: Path = field(default_factory=lambda: ROOT / "var" / "salarysense.sqlite3")
+    vacancy_snapshot_path: Path = field(default_factory=lambda: ROOT / "var" / "vacancies.json")
     static_dir: Path = field(default_factory=lambda: ROOT / "app" / "frontend" / "public")
     data_dir: Path = field(default_factory=lambda: ROOT / "app" / "backend" / "data")
     benchmark_dir: Path = field(default_factory=lambda: ROOT / "benchmark")
@@ -66,6 +67,8 @@ class Settings:
     secure_cookies: bool = False
     body_limit: int = 24_000
     editor_available: bool = True
+    demo_fixtures: bool = False
+    external_skill_references: bool = True
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_api_key: str = ""
     llm_model: str = "openai/gpt-4o-mini"
@@ -95,13 +98,16 @@ class Settings:
             database_path=Path(
                 os.environ.get("SALARYSENSE_DB", str(ROOT / "var" / "salarysense.sqlite3"))
             ),
+            vacancy_snapshot_path=Path(
+                os.environ.get("SALARYSENSE_VACANCIES", str(ROOT / "var" / "vacancies.json"))
+            ),
             secure_cookies=_env_bool("SALARYSENSE_SECURE_COOKIES", False),
             editor_available=_env_bool("SALARYSENSE_EDITOR", True),
             llm_api_key=os.environ.get("OPENROUTER_API_KEY", "").strip(),
             llm_model=os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini").strip(),
             llm_fallbacks=fallbacks,
             llm_timeout=_env_float("OPENROUTER_TIMEOUT", 45.0),
-            rag_top_k=_env_int("RAG_TOP_K", 4),
+            rag_top_k=_env_int("RAG_TOP_K", 5),
             rag_min_score=_env_float("RAG_MIN_SCORE", 0.0),
             rag_context_chars=_env_int("RAG_CONTEXT_CHARS", 1200),
             benchmark_judge=os.environ.get("BENCHMARK_JUDGE", "keyfacts").strip(),

@@ -14,8 +14,13 @@ from typing import Any
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 CATALOG_PATH = DATA_DIR / "catalog.json"
+SHARED_DATA = DATA_DIR.parents[1] / "data"
 
 _CATALOG: dict[str, Any] = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+ESCO: dict[str, Any] = json.loads((SHARED_DATA / "esco.json").read_text(encoding="utf-8"))
+LEARNING_CHECKS: list[dict[str, Any]] = json.loads(
+    (SHARED_DATA / "learning_checks.json").read_text(encoding="utf-8")
+)
 
 META: dict[str, Any] = _CATALOG["meta"]
 SNAPSHOT: dict[str, Any] = _CATALOG["snapshot"]

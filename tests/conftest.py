@@ -31,9 +31,12 @@ def vector_corpus_path(tmp_path: Path) -> Path:
 def settings(tmp_path: Path) -> Settings:
     return Settings(
         database_path=tmp_path / "salarysense.sqlite3",
+        vacancy_snapshot_path=tmp_path / "vacancies.json",
         static_dir=tmp_path / "no-static",
         llm_api_key="test-key",
         llm_model="fake/model",
+        demo_fixtures=True,
+        external_skill_references=False,
     )
 
 

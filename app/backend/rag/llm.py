@@ -89,7 +89,9 @@ class OpenRouterClient:
         self.transport = transport
         self.sleep = sleep
 
-    def complete(self, messages: list[dict[str, str]], temperature: float = 0.0) -> LlmReply:
+    def complete(
+        self, messages: list[dict[str, str]], temperature: float = 0.0, *, max_tokens: int | None = None
+    ) -> LlmReply:
         """Возвращает текст ответа или поднимает ``LlmUnavailable``."""
         last_error = "Модель недоступна."
         for model in self.models:
@@ -97,7 +99,7 @@ class OpenRouterClient:
                 "model": model,
                 "messages": messages,
                 "temperature": temperature,
-                "max_tokens": self.max_tokens,
+                "max_tokens": max_tokens if max_tokens is not None else self.max_tokens,
             }
             for attempt in range(2):
                 started = time.monotonic()

@@ -1,0 +1,431 @@
+"""Bounded snapshots of public vacancies from the Work in Russia API."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import time
+from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+from uuid import UUID
+from xml.etree import ElementTree
+
+from . import catalog
+from .config import Settings
+
+API_URL = "https://opendata.trudvsem.ru/api/v1/vacancies"
+SOURCE = "Работа России"
+SOURCE_URL = "https://trudvsem.ru/"
+HABR_SOURCE = "Хабр Карьера"
+HABR_URL = "https://career.habr.com/"
+HABR_RSS = f"{HABR_URL}vacancies/rss"
+SCHEMA = 1
+STALE_AFTER = timedelta(days=7)
+PAGE_SIZE = 100
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+# The API searches full text. A second check on the title prevents assignments
+# based on a technology or another role mentioned only in the description.
+ROLE_TERMS = {
+    "frontend": ("frontend", "фронтенд", "front-end"),
+    "backend": ("backend", "бэкенд", "бекенд", "back-end", "разработчик java", "java разработчик"),
+    "mobile": (
+        "mobile developer",
+        "мобильный разработчик",
+        "разработчик android",
+        "android разработчик",
+        "разработчик ios",
+        "ios разработчик",
+    ),
+    "qa": ("qa", "инженер по тестированию", "тестировщик"),
+    "devops": ("devops", "девопс"),
+    "security": ("информационная безопасность", "информационной безопасности", "security engineer"),
+    "analyst": ("аналитик данных", "data analyst"),
+    "ml": ("ml инженер", "ml engineer", "машинного обучения"),
+    "designer": ("продуктовый дизайнер", "product designer"),
+    "pm": ("продакт менеджер", "менеджер продукта", "product manager"),
+    "lead": ("tech lead", "технический лидер", "тимлид"),
+}
+HABR_QUERIES = (
+    "",
+    "frontend",
+    "backend",
+    "android",
+    "QA",
+    "DevOps",
+    "информационная безопасность",
+    "аналитик данных",
+    "machine learning",
+    "продуктовый дизайнер",
+    "product manager",
+    "tech lead",
+)
+LEVEL_TAGS = {value.casefold(): value for value in catalog.LEVELS}
+HABR_TITLE = re.compile(r"Требуется «(.+)»(?: \(([^()]*)\))?")
+HABR_TAG = re.compile(r"[\w][\w ./+#-]{0,43}", re.UNICODE)
+HABR_MONEY = re.compile(r"(?:(от|до) )?(\d[\d ]*)(?: до (\d[\d ]*))? ₽")
+
+REGION_NAMES = {
+    "город москва": "Москва",
+    "г москва": "Москва",
+    "город санкт петербург": "Санкт-Петербург",
+    "г санкт петербург": "Санкт-Петербург",
+    "город казань": "Казань",
+    "г казань": "Казань",
+}
+FORMATS = {
+    "удаленная работа": "Удалённо",
+    "дистанционная работа": "Удалённо",
+    "гибридный формат": "Гибрид",
+    "работа в офисе": "Офис",
+}
+
+
+class FeedError(Exception):
+    """The source failed or its response did not match the feed contract."""
+
+
+def _text(value, maximum: int) -> str:
+    return " ".join(value.split())[:maximum] if isinstance(value, str) else ""
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", text.casefold().replace("ё", "е")))
+
+
+def _date(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _portal_url(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in {"https", "http"}
+            and url.netloc in {"trudvsem.ru", "www.trudvsem.ru"}
+            and url.path.startswith("/vacancy/card/")
+        ):
+            return urlunsplit(("https", "trudvsem.ru", url.path, "", ""))
+    except ValueError:
+        pass
+    return None
+
+
+def _amount(value) -> int | None:
+    if type(value) is int and 0 < value <= 1_000_000_000:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value.strip()):
+        return int(value) or None
+    return None
+
+
+def _salary(entry: dict) -> dict | None:
+    low, high = _amount(entry.get("salary_min")), _amount(entry.get("salary_max"))
+    if (not low and not high) or (low and high and low > high):
+        return None
+    currency = _text(entry.get("currency"), 20).casefold()
+    if currency in {"rub", "rur", "руб", "руб.", "российский рубль"}:
+        currency = "RUB"
+    elif not re.fullmatch("[a-z]{3}", currency):
+        currency = None
+    else:
+        currency = currency.upper()
+    return {"min": low, "max": high, "currency": currency, "tax": None, "period": None}
+
+
+def _role_id(title: str) -> str | None:
+    words = f" {_words(title)} "
+    roles = [
+        role
+        for role, terms in ROLE_TERMS.items()
+        if any(f" {_words(term)} " in words for term in terms)
+    ]
+    return roles[0] if len(roles) == 1 else None
+
+
+def _normalize(entry: dict, source: dict) -> dict | None:
+    title = _text(entry.get("job-name"), 250)
+    role_id = _role_id(title)
+    if role_id is None:
+        return None
+    try:
+        vacancy_id = f"trudvsem-{UUID(str(entry.get('id')))}"
+    except ValueError:
+        return None
+    url = _portal_url(entry.get("vac_url"))
+    if not url:
+        return None
+    company = entry.get("company")
+    region = entry.get("region")
+    employer = _text(company.get("name"), 200) if isinstance(company, dict) else ""
+    region_name = _text(region.get("name"), 100) if isinstance(region, dict) else ""
+    return {
+        "id": vacancy_id,
+        "roleId": role_id,
+        "title": title,
+        "company": employer,
+        "region": REGION_NAMES.get(_words(region_name), region_name),
+        "format": FORMATS.get(_words(_text(entry.get("schedule"), 80))),
+        "level": None,
+        "mode": "live",
+        "source": SOURCE,
+        "snapshotVersion": source["version"],
+        "url": url,
+        "published": _date(entry.get("creation-date")),
+        "fetched": source["date"],
+        "status": "active",
+        "salary": _salary(entry),
+        "requirements": [],
+    }
+
+
+def _fetch_page(term: str, offset: int) -> list[dict]:
+    query = urlencode({"text": term, "limit": PAGE_SIZE, "offset": offset})
+    request = Request(f"{API_URL}?{query}", headers={"User-Agent": "SalarySense/0.1"})
+    try:
+        with urlopen(request, timeout=12) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise FeedError("Ответ источника превысил допустимый размер.")
+        payload = json.loads(body)
+        if str(payload["status"]) != "200":
+            raise FeedError("Источник вернул ошибку в ответе API.")
+        rows = payload["results"]["vacancies"]
+        if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
+            raise FeedError("Получена неверная страница вакансий.")
+        if any(not isinstance(row["vacancy"], dict) for row in rows):
+            raise FeedError("Получена неверная запись вакансии.")
+        return [row["vacancy"] for row in rows]
+    except OSError as error:
+        raise FeedError(f"API «Работа России» недоступен ({error}).") from error
+    except (ValueError, KeyError, TypeError) as error:
+        raise FeedError("Неверный формат ответа API «Работа России».") from error
+
+
+def _snapshot_source(name: str, url: str, prefix: str) -> dict:
+    now = datetime.now(UTC)
+    return {
+        "source": name,
+        "url": url,
+        "mode": "live",
+        "version": f"{prefix}-{now:%Y%m%dT%H%M%S%fZ}",
+        "date": now.date().isoformat(),
+    }
+
+
+def refresh(path: Path, pages: int) -> int:
+    source = _snapshot_source(SOURCE, SOURCE_URL, "trudvsem")
+    jobs = {}
+    for terms in ROLE_TERMS.values():
+        for term in terms:
+            for offset in range(pages):
+                entries = _fetch_page(term, offset)
+                for entry in entries:
+                    if job := _normalize(entry, source):
+                        jobs.setdefault(job["id"], job)
+                time.sleep(0.25)
+                if len(entries) < PAGE_SIZE:
+                    break
+    return _save_snapshot(path, source, jobs)
+
+
+def _habr_salary(raw: str) -> dict | None:
+    if not (match := HABR_MONEY.fullmatch(raw)):
+        return None
+    direction, amount, upper = match.groups()
+    number = _amount(amount.replace(" ", ""))
+    if number is None:
+        return None
+    minimum = number if direction != "до" else None
+    maximum = _amount(upper.replace(" ", "")) if upper else number if direction != "от" else None
+    if (upper and (maximum is None or maximum < number)) or (upper and direction != "от"):
+        return None
+    return {"min": minimum, "max": maximum, "currency": "RUB", "tax": None, "period": None}
+
+
+def _habr_skills(description: str) -> tuple[str | None, list[str]]:
+    before, marker, raw = description.rpartition("Требуемые навыки: ")
+    if not marker or not before:
+        return None, []
+    tags = (tag.strip().removeprefix("#") for tag in raw.rstrip(".").split(","))
+    level = None
+    skills = {}
+    for tag in tags:
+        if key := LEVEL_TAGS.get(tag.casefold()):
+            level = key if level is None else level
+        elif HABR_TAG.fullmatch(tag):
+            skills.setdefault(tag.casefold(), tag)
+    return level, list(skills.values())[:40]
+
+
+def _normalize_habr(item: ElementTree.Element, source: dict) -> dict | None:
+    title_with_details = item.findtext("title", "")
+    if not (title_match := HABR_TITLE.fullmatch(title_with_details)):
+        return None
+    title, details = title_match.groups()
+    if not details or not (role_id := _role_id(title)):
+        return None
+    ref = item.findtext("guid", "")
+    url = f"{HABR_URL}vacancies/{ref}"
+    if not re.fullmatch(r"[0-9]{1,15}", ref) or item.findtext("link") != url:
+        return None
+    city, _, pay = _text(details, 180).partition(", ")
+    description = _text(item.findtext("description"), 3000)
+    _, separator, facts = description.partition(f"на вакансию «{title}». ")
+    if not separator or not facts.startswith(f"{city} (Россия)."):
+        return None
+    try:
+        published = parsedate_to_datetime(item.findtext("pubDate", "")).date().isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return None
+    level, skills = _habr_skills(facts)
+    return {
+        "id": f"habr-{ref}",
+        "roleId": role_id,
+        "title": title,
+        "company": _text(item.findtext("author"), 200),
+        "region": city,
+        "format": "Удалённо" if "Можно удалённо." in facts else None,
+        "level": level,
+        "mode": "live",
+        "source": HABR_SOURCE,
+        "snapshotVersion": source["version"],
+        "url": url,
+        "published": published,
+        "fetched": source["date"],
+        "status": "active",
+        "salary": _habr_salary(pay),
+        "requirements": [],
+        "listedSkills": skills,
+    }
+
+
+def _fetch_habr(term: str) -> list[ElementTree.Element]:
+    address = HABR_RSS + ("?" + urlencode({"q": term}) if term else "")
+    request = Request(address, headers={"User-Agent": "SalarySense/0.1 (local RSS reader)"})
+    try:
+        try:
+            response = urlopen(request, timeout=8)
+        except HTTPError:
+            raise
+        except (URLError, TimeoutError):
+            time.sleep(0.75)
+            response = urlopen(request, timeout=8)
+        with response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES or b"<!DOCTYPE" in raw.upper():
+            raise FeedError("Неподдерживаемый размер или тип RSS-ответа.")
+        channel = ElementTree.fromstring(raw).find("channel")
+        if channel is None:
+            raise FeedError("В ответе Хабр Карьеры отсутствует RSS-канал.")
+        return channel.findall("item")
+    except (OSError, ElementTree.ParseError) as error:
+        raise FeedError(
+            f"Не удалось прочитать RSS Хабр Карьеры для запроса {term!r}: {error}."
+        ) from error
+
+
+def refresh_habr(path: Path) -> int:
+    source = _snapshot_source(HABR_SOURCE, HABR_URL, "habr")
+    jobs = {}
+    failures = []
+    for term in HABR_QUERIES:
+        try:
+            items = _fetch_habr(term)
+        except FeedError as error:
+            failures.append(term or "все вакансии")
+            print(error, file=sys.stderr)
+            continue
+        for item in items:
+            if job := _normalize_habr(item, source):
+                jobs.setdefault(job["id"], job)
+        time.sleep(0.25)
+    if failures and jobs:
+        source["failedQueries"] = failures
+    return _save_snapshot(path, source, jobs)
+
+
+def _save_snapshot(path: Path, source: dict, jobs: dict) -> int:
+    if not jobs:
+        raise FeedError("Источник не вернул вакансий, которые удалось сопоставить с ИТ-ролями.")
+    source["from"] = min(
+        (job["published"] for job in jobs.values() if job["published"]), default=None
+    )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(
+                {"schema": SCHEMA, "source": source, "jobs": list(jobs.values())},
+                handle,
+                ensure_ascii=False,
+            )
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return len(jobs)
+
+
+def load_snapshot(path: Path) -> tuple[dict | None, dict[str, dict]]:
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if snapshot["schema"] != SCHEMA:
+            raise ValueError("unsupported snapshot schema")
+        source = snapshot["source"]
+        date.fromisoformat(source["date"])
+        return source, {job["id"]: job for job in snapshot["jobs"]}
+    except FileNotFoundError:
+        return None, {}
+    except (OSError, ValueError, TypeError, KeyError):
+        logging.getLogger(__name__).warning("Не удалось прочитать снимок вакансий: %s", path)
+        return None, {}
+
+
+def is_stale(source: dict) -> bool:
+    return datetime.now(UTC).date() - date.fromisoformat(source["date"]) >= STALE_AFTER
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Обновить локальный снимок реальных вакансий")
+    parser.add_argument("--source", choices=("habr", "trudvsem"), default="habr")
+    parser.add_argument(
+        "--pages",
+        type=int,
+        choices=range(1, 4),
+        default=1,
+        help="максимум страниц на один поисковый запрос (по умолчанию 1)",
+    )
+    args = parser.parse_args()
+    path = Settings.from_env().vacancy_snapshot_path
+    try:
+        count = refresh_habr(path) if args.source == "habr" else refresh(path, args.pages)
+    except (FeedError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Вакансий в снимке: {count}. Файл: {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

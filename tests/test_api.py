@@ -20,11 +20,27 @@ def test_bootstrap_gives_sample_profile_and_catalog(client: TestClient) -> None:
     payload = client.get("/api/v1/bootstrap").json()
     assert payload["profile"]["roleId"] == "frontend"
     assert len(payload["roles"]) == 11
-    assert len(payload["checks"]) == 5
+    assert len(payload["checks"]) == 10
     assert payload["checks"][0]["id"] == "frontend-js"
     assert payload["editor"] == {"mode": "demo", "available": True}
     assert any(role["criteria"] for role in payload["roles"])
     assert payload["profile"]["evidence"][0]["correct"] == 3
+    assert payload["esco"]["version"] == "v1.2.1"
+    assert len(payload["esco"]["occupations"]) == 10
+    assert sum(len(role["skills"]) for role in payload["esco"]["occupations"].values()) == 234
+
+
+def test_learning_checks_are_available_in_an_existing_session(client: TestClient) -> None:
+    client.get("/api/v1/bootstrap")
+    session_id = client.cookies.get("salarysense_session")
+    store = client.app.state.store
+    old = store.get(session_id)
+    existing_ids = {item["id"] for item in model.catalog.MATERIALS}
+    old["materials"] = [item for item in old["materials"] if item["id"] in existing_ids]
+    store.save(session_id, old)
+    checks = client.get("/api/v1/bootstrap").json()["checks"]
+    assert any(check["id"] == "qa-test-design-techniques" for check in checks)
+    assert len(old["attempts"]) == len(store.get(session_id)["attempts"])
 
 
 def test_session_cookie_is_httponly(client: TestClient) -> None:

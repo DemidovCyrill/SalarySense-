@@ -55,9 +55,13 @@
 
 .vacancy-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(145px, .8fr) minmax(78px, .39fr) minmax(74px, .36fr);
+  grid-template-columns: minmax(0, 1.7fr) minmax(155px, .8fr);
   gap: 6px clamp(10px, 1.4vw, 22px);
   padding-inline: clamp(16px, 1.6vw, 24px);
+}
+
+.has-score .vacancy-columns {
+  grid-template-columns: minmax(0, 1.7fr) minmax(155px, .8fr) minmax(85px, .4fr);
 }
 
 .vacancy-column-head {
@@ -69,7 +73,7 @@
   font-weight: 650;
 }
 
-.vacancy-column-head > :nth-last-child(-n + 2),
+.has-score .vacancy-column-head > :last-child,
 .vacancy-row-score {
   text-align: end;
 }
@@ -87,7 +91,7 @@
 .vacancy-row {
   min-height: 44px;
   padding-block: 16px;
-  align-items: start;
+  align-items: center;
   transition: background-color 120ms ease;
 }
 
@@ -130,6 +134,7 @@
   color: var(--muted);
   font-size: 13px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .vacancy-row-identity, .vacancy-row-pay, .vacancy-row-score {
@@ -147,11 +152,6 @@
   line-height: 1.4;
 }
 
-.vacancy-row-pay small {
-  color: var(--muted);
-  font-size: 11px;
-}
-
 .vacancy-row-score strong {
   font-size: 20px;
   line-height: 1.1;
@@ -167,33 +167,16 @@
   white-space: nowrap;
 }
 
-.vacancy-row-states, .vacancy-row-notes {
+.vacancy-row-states {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 8px;
-}
-
-.vacancy-row-states {
   margin-top: 6px;
 }
 
-.vacancy-row-notes, .vacancy-row-dates {
-  grid-column: 1 / -1;
-  font-size: 12px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-.vacancy-row-notes {
-  gap: 3px 16px;
-}
-
-.vacancy-row-notes .vacancy-gaps {
-  color: var(--amber);
-}
-
-.vacancy-row-notes b {
-  font-weight: 650;
+.vacancy-results-head a, .market-snapshot a {
+  text-decoration: underline;
+  text-underline-offset: .15em;
 }
 
 @media (max-width: 1180px) {
@@ -224,10 +207,9 @@
     display: none;
   }
 
-  .vacancy-row {
-    position: relative;
-    grid-template-columns: minmax(0, 1.65fr) minmax(57px, .72fr) minmax(54px, .69fr);
-    gap: 8px 12px;
+  .vacancy-row, .has-score .vacancy-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
     padding: 12px;
   }
 
@@ -244,8 +226,10 @@
     line-height: 1.25;
   }
 
-  .vacancy-row-pay small {
-    font-size: 10px;
+  .vacancy-row-score {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
   }
 
   .vacancy-row-label {
@@ -259,9 +243,6 @@
     font-size: 11px;
   }
 
-  .vacancy-row-dates {
-    font-size: 11px;
-  }
 }
 
 @media (max-width: 350px) {

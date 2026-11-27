@@ -10,6 +10,7 @@ function renderSources(sources) {
       return `<details class="knowledge-source">
         <summary><span>${e(source.title)}</span><small>${e(source.id)}${source.page != null ? ` · с. ${e(source.page)}` : ''}</small></summary>
         <blockquote>${e(source.fragment)}</blockquote>
+        ${source.doc || source.section || source.version ? `<p class="muted">${[source.doc,source.section,source.version].filter(Boolean).map(e).join(' · ')}</p>` : ''}
         ${url ? `<a class="button quiet" href="${e(url)}" target="_blank" rel="noopener noreferrer">Открыть источник</a>` : ''}
       </details>`;
     }).join('')}
@@ -30,18 +31,18 @@ function renderAnswer({ answer, waiting, error }, demo) {
 
 export function knowledgePage(state) {
   const knowledge = state.knowledge;
-  const demo = state.data.snapshot.mode === 'demo';
+  const demo = state.data.knowledgeMode !== 'rag';
   return `${heading('База знаний','Задай вопрос о карте навыков, проверках или показателях рынка.')}
-  <div class="knowledge-workspace${demo ? ' has-examples' : ''}">
+  <div class="knowledge-workspace has-examples">
     <form id="knowledge-form" aria-label="Вопрос базе знаний">
       <label class="form-field">Твой вопрос<textarea name="question" rows="3" maxlength="600" required placeholder="Введи вопрос">${e(knowledge.question)}</textarea></label>
       <button type="submit" class="button primary"${knowledge.waiting ? ' disabled' : ''}>Спросить</button>
     </form>
-    ${demo ? `<section class="knowledge-examples" aria-labelledby="knowledge-examples-title">
+    <section class="knowledge-examples" aria-labelledby="knowledge-examples-title">
       <h2 id="knowledge-examples-title">Примеры вопросов</h2>
-      <p>В демо для этих вопросов есть готовые ответы.</p>
-      <ul>${examples.map(example => `<li>${button(example,'knowledge-example','quiet',example)}</li>`).join('')}</ul>
-    </section>` : ''}
+      ${demo ? '<p>В демо для этих вопросов есть готовые ответы.</p>' : ''}
+      <ul>${(demo ? examples : [...examples,'Какие навыки нужны на мидл QA?']).map(example => `<li>${button(example,'knowledge-example','quiet',example)}</li>`).join('')}</ul>
+    </section>
     ${renderAnswer(knowledge,demo)}
   </div>`;
 }

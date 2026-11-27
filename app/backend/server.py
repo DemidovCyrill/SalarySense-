@@ -19,9 +19,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import api
 from .config import Settings
 from .errors import ApiError
+from .market_skills import MarketSkills
 from .rag.answer import RagService
 from .security import SessionService, same_origin
 from .store import SessionStore
+from .vacancy_feed import is_stale, load_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +51,12 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     app.state.store = SessionStore(settings.database_path)
     app.state.sessions = SessionService(settings, app.state.store)
     app.state.rag = rag or RagService(settings)
+    app.state.vacancy_source, app.state.live_jobs = load_snapshot(settings.vacancy_snapshot_path)
+    source = app.state.vacancy_source
+    live_jobs = app.state.live_jobs
+    app.state.market_skills = MarketSkills(
+        list(live_jobs.values()) if source and not is_stale(source) else []
+    )
 
     app.include_router(api.router, prefix="/api/v1")
     app.add_api_route("/ask", api.ask, methods=["POST"], name="ask")
@@ -58,17 +66,19 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     @app.middleware("http")
     async def session_and_headers(request: Request, call_next):
         path = request.url.path
-        is_api = path == "/ask" or path.startswith("/api/v1/")
+        uses_session = path.startswith("/api/v1/")
+        is_api = path == "/ask" or uses_session
         if is_api and not same_origin(request):
             return _error(403, "Источник запроса не совпадает.")
-        if is_api:
+        if uses_session:
             session_id, state, created = app.state.sessions.open(request)
             request.state.session_id = session_id
             request.state.session_state = state
             request.state.session_new = created
         response = await call_next(request)
-        if is_api:
+        if uses_session and (response.status_code < 400 or request.state.session_new):
             app.state.sessions.commit(request, response, request.state.session_state)
+        if is_api:
             response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         if response.headers.get("content-type", "").startswith("text/html"):

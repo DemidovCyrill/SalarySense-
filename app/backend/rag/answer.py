@@ -196,7 +196,27 @@ class RagService:
     def answer_with_trace(self, question: str, k: int | None = None) -> RagAnswer:
         """Полный ответ с найденными документами и метаданными для benchmark."""
         question = question.strip()
-        hits = self.retrieve(question, k)
+        return self._answer_from_hits(question, self.retrieve(question, k))
+
+    def next_step(self, role: str, skill: str, skill_id: str, topic: str) -> RagAnswer:
+        candidates = self.retrieve(skill, len(self.corpus.documents))
+        hits = [
+            hit
+            for hit in candidates
+            if hit.document.source.get("skillId") == skill_id
+            and hit.document.source.get("topic") == topic
+        ][:self.settings.rag_top_k]
+        question = (
+            f"Роль: {role}. Навык: {skill}. Подскажи одно короткое упражнение или шаг "
+            "по теме переданного фрагмента. Объясни, что это поможет потренировать. "
+            "Не оценивай человека, не делай вывод о найме и не придумывай ссылки."
+        )
+        result = self._answer_from_hits(question, hits)
+        if set(re.findall(r"\[(D\d+)\]", result.text)) - {source["id"] for source in result.sources}:
+            return self._refusal(hits)
+        return result
+
+    def _answer_from_hits(self, question: str, hits: list[Hit]) -> RagAnswer:
         if not hits or hits[0].score < self.settings.rag_min_score:
             return RagAnswer(text=REFUSAL, sources=[], hits=hits, refused=True)
 
@@ -221,6 +241,9 @@ class RagService:
                 "id": document.id,
                 "title": document.title,
                 "fragment": document.text,
+                "version": self.corpus.version,
+                **{key: document.source[key] for key in ("doc", "section", "url")
+                   if document.source.get(key)},
             }
             for document in (by_id[citation] for citation in citations)
         ]

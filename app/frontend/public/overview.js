@@ -34,10 +34,10 @@ function preview(job) {
   const gap = job.match.gaps[0];
   return `<section class="overview-preview" aria-labelledby="overview-preview-title">
     <header class="overview-preview-head"><div><p>${e(job.company)} · ${e(job.format)}</p><h2 id="overview-preview-title">${e(job.title)}</h2></div>${job.mode === 'demo' ? '<span class="overview-preview-mode">Демо</span>' : ''}</header>
-    <dl class="overview-scores">
+    ${job.listedSkills ? `<p class="overview-preview-note">${e(job.listedSkills.slice(0,5).join(' · '))}</p>` : `<dl class="overview-scores">
       <div><dt>Совпадение по профилю</dt><dd>${percent(job.match.profile)}</dd></div>
       <div><dt>Покрыто проверками</dt><dd>${percent(job.match.verified)}</dd></div>
-    </dl>
+    </dl>`}
     ${rows ? `<table class="overview-requirements"><thead><tr><th scope="col">Навык</th><th scope="col">В профиле</th><th scope="col">Что дальше</th></tr></thead><tbody>${rows}</tbody></table>` : gap ? `<p class="overview-preview-note">Уточни обязательное требование «${e(gap)}».</p>` : '<p class="overview-preview-note">Открой разбор, чтобы увидеть требования и источники.</p>'}
   </section>`;
 }
@@ -64,7 +64,7 @@ export function overview(data, market, role, featured) {
   const claims = role.skillIds.filter(id => Number.isInteger(profile.claims[id])).length;
   const verified = new Set(profile.evidence.filter(item => item.correct > 0).map(item => `${item.skillId}/${item.topic}`)).size;
   const { salary } = market;
-  const demo = market.source.mode === 'demo';
+  const demo = market.source?.mode === 'demo';
   const salaryInfo = unavailable ? 'Источник недоступен' : salary.median == null ? 'Недостаточно данных для медианы' : `${money(salary.median)} в месяц · ${salary.tax === 'gross' ? 'до налогов' : 'на руки'}`;
   return `<div class="overview-page">${intro}<div class="overview-columns">
     <section class="overview-workbench"><header><h2>Мой профиль</h2><a href="#/roles">${e(role.name)}</a></header>

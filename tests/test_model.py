@@ -149,6 +149,7 @@ def test_live_mode_never_substitutes_demo_data() -> None:
     session = model.new_session(True)
     result = model.market(session, "frontend", dict(model.DEFAULT_FILTERS), "live")
     assert result["status"] == "source-unavailable"
+    assert result["source"] is None
     assert result["jobs"] == []
     assert result["salary"]["total"] == 0
 

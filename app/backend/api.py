@@ -20,8 +20,10 @@ from starlette.concurrency import run_in_threadpool
 
 from . import catalog, model
 from .errors import ApiError
+from .rag import quiz
 from .rag.answer import RagUnavailable
 from .rag.llm import LlmUnavailable
+from .vacancy_feed import is_stale
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,29 @@ def _settings(request: Request):
 
 def _session(request: Request) -> dict[str, Any]:
     return request.state.session_state
+
+
+def _roles(request: Request) -> dict[str, dict]:
+    if _settings(request).demo_fixtures:
+        return {role["id"]: role for role in catalog.ROLES}
+    return request.app.state.market_skills.roles
+
+
+def _skills(request: Request) -> dict[str, dict]:
+    return catalog.SKILLS if _settings(request).demo_fixtures else request.app.state.market_skills.skills
+
+
+def _regions(request: Request) -> list[str]:
+    if _settings(request).demo_fixtures:
+        return catalog.REGIONS
+    extra = {
+        job["region"] for job in request.app.state.live_jobs.values()
+        if job["region"] and job["region"] not in catalog.REGIONS
+    }
+    selected = _session(request)["profile"]["region"]
+    if selected not in catalog.REGIONS:
+        extra.add(selected)
+    return [*catalog.REGIONS, *sorted(extra)]
 
 
 async def read_body(request: Request) -> dict[str, Any]:
@@ -61,7 +86,9 @@ def _public_material(material: dict[str, Any]) -> dict[str, Any]:
     result = {key: value for key, value in material.items() if key != "questions"}
     if material.get("questions"):
         result["questions"] = [
-            {"text": item["text"], "area": item["area"], "options": item["options"]}
+            {
+                key: item[key] for key in ("text", "area", "options", "sourceId") if key in item
+            }
             for item in material["questions"]
         ]
     return result
@@ -101,9 +128,9 @@ def _edit_questions(previous: list[dict[str, Any]], questions: Any) -> list[dict
             or not 0 <= answer < len(trimmed)
         ):
             raise ApiError(400, f"Укажите верный вариант для вопроса {index + 1}.")
-        updated.append(
-            {"text": text.strip(), "area": area.strip(), "options": trimmed, "answer": answer}
-        )
+        updated.append({
+            **item, "text": text.strip(), "area": area.strip(), "options": trimmed, "answer": answer,
+        })
     return updated
 
 
@@ -128,6 +155,12 @@ def _owned_attempt(session: dict[str, Any], attempt_id: str) -> dict[str, Any]:
 @router.get("/bootstrap")
 async def bootstrap(request: Request) -> dict[str, Any]:
     session = _session(request)
+    fixtures = _settings(request).demo_fixtures
+    source = request.app.state.vacancy_source
+    try:
+        quiz_skills = quiz.skills_with_sources(request.app.state.rag)
+    except RagUnavailable:
+        quiz_skills = []
     return {
         "profile": model.public_profile(session),
         "directions": catalog.DIRECTIONS,
@@ -141,17 +174,20 @@ async def bootstrap(request: Request) -> dict[str, Any]:
                     for item in session["materials"]
                 ),
             }
-            for role in catalog.ROLES
+            for role in _roles(request).values()
         ],
         "levels": catalog.LEVELS,
         "dimensions": catalog.DIMENSIONS,
-        "skills": catalog.SKILLS,
-        "regions": catalog.REGIONS,
+        "skills": _skills(request),
+        "esco": catalog.ESCO,
+        "regions": _regions(request),
         "formats": catalog.FORMATS,
         "experience": catalog.EXPERIENCE,
         "checks": model.published_checks(session),
-        "snapshot": catalog.SNAPSHOT,
-        "editor": {"mode": "demo", "available": _settings(request).editor_available},
+        "snapshot": catalog.SNAPSHOT if fixtures else (source or {"mode": "live"}),
+        "knowledgeMode": "rag",
+        "quizDraftSkills": quiz_skills,
+        "editor": {"mode": "demo" if fixtures else "local", "available": _settings(request).editor_available},
     }
 
 
@@ -166,9 +202,11 @@ async def patch_profile(request: Request) -> dict[str, Any]:
     payload = await read_body(request)
     profile = session["profile"]
 
-    if "roleId" in payload and catalog.get_role(payload["roleId"]) is None:
+    if "roleId" in payload and (
+        not isinstance(payload["roleId"], str) or payload["roleId"] not in _roles(request)
+    ):
         raise ApiError(400, "Выберите роль из каталога.")
-    if "region" in payload and payload["region"] not in catalog.REGIONS:
+    if "region" in payload and payload["region"] not in _regions(request):
         raise ApiError(400, "Выберите регион из списка.")
     if "format" in payload and payload["format"] not in catalog.FORMATS:
         raise ApiError(400, "Выберите формат из списка.")
@@ -178,7 +216,7 @@ async def patch_profile(request: Request) -> dict[str, Any]:
         if not isinstance(claim, dict):
             raise ApiError(400, "Навык отсутствует в каталоге роли.")
         skill_id, rank = claim.get("id"), claim.get("rank", "missing")
-        active_role = catalog.get_role(payload.get("roleId", profile["roleId"]))
+        active_role = _roles(request).get(payload.get("roleId", profile["roleId"]))
         if active_role is None or skill_id not in active_role["skillIds"]:
             raise ApiError(400, "Навык отсутствует в каталоге роли.")
         if rank is not None and (
@@ -223,38 +261,96 @@ async def get_market(request: Request) -> dict[str, Any]:
     work_format = request.query_params.get("format")
     if work_format is None:
         work_format = profile["format"]
-    mode = request.query_params.get("mode", "demo")
+    modes = {"demo", "live"} if _settings(request).demo_fixtures else {"live"}
+    mode = request.query_params.get("mode", "demo" if "demo" in modes else "live")
 
     if role_id and catalog.get_role(role_id) is None:
         raise ApiError(400, "Роль отсутствует в каталоге.")
     if (
-        region not in catalog.REGIONS
+        region not in _regions(request)
         or work_format not in catalog.FORMATS
-        or mode not in {"demo", "live"}
+        or mode not in modes
     ):
         raise ApiError(400, "Проверьте условия поиска.")
-    return model.market(session, role_id, {"region": region, "format": work_format}, mode)
+    source = request.app.state.vacancy_source
+    jobs = request.app.state.live_jobs.values()
+    if mode == "live" and source is not None and is_stale(source):
+        source = {**source, "stale": True}
+        jobs = ({**job, "status": "stale"} for job in jobs)
+    return model.market(
+        session, role_id, {"region": region, "format": work_format}, mode,
+        live_source=source, live_jobs=jobs,
+    )
+
+
+def _find_vacancy(request: Request, vacancy_id: str) -> dict[str, Any]:
+    job = catalog.get_vacancy(vacancy_id) if _settings(request).demo_fixtures else None
+    if job is not None:
+        return job
+    job = request.app.state.live_jobs.get(vacancy_id)
+    if job is None:
+        raise ApiError(404, "Вакансия не найдена.")
+    if is_stale(request.app.state.vacancy_source):
+        return {**job, "status": "stale"}
+    return job
 
 
 @router.get("/vacancies/{vacancy_id}")
 async def get_vacancy(request: Request, vacancy_id: str) -> dict[str, Any]:
-    job = catalog.get_vacancy(vacancy_id)
-    if job is None:
-        raise ApiError(404, "Вакансия не найдена.")
+    job = _find_vacancy(request, vacancy_id)
     comparison = model.job_match(_session(request), job["requirements"], job["roleId"])
-    return {**job, **comparison, "explanation": model.explanation(job, comparison)}
+    return {
+        **job, **comparison, **model.listed_skill_overlap(_session(request), job),
+        "explanation": model.explanation(job, comparison),
+    }
 
 
 @router.post("/vacancies/{vacancy_id}/letter")
 async def post_letter(request: Request, vacancy_id: str) -> dict[str, Any]:
-    job = catalog.get_vacancy(vacancy_id)
-    if job is None:
-        raise ApiError(404, "Вакансия не найдена.")
+    job = _find_vacancy(request, vacancy_id)
     payload = await read_body(request)
     facts = payload.get("facts")
     if not isinstance(facts, list):
         raise ApiError(400, "Выберите факты для письма.")
-    return {"text": model.make_letter(job, _session(request), facts)}
+    return {"text": model.make_letter(job, _session(request), facts, _roles(request), _skills(request))}
+
+
+@router.get("/vacancies/{vacancy_id}/requirements/{skill_id}/next-step")
+async def get_next_step(request: Request, vacancy_id: str, skill_id: str) -> dict[str, Any]:
+    job = _find_vacancy(request, vacancy_id)
+    session = _session(request)
+    if job["status"] != "active" or session["profile"]["roleId"] != job["roleId"]:
+        return {"state": "not-applicable"}
+
+    comparison = model.job_match(session, job["requirements"], job["roleId"])
+    row = next((item for item in comparison["match"]["rows"] if item["id"] == skill_id), None)
+    if row is None:
+        raise ApiError(404, "Требование не найдено.")
+    if not (row["declared"] or row["checked"]):
+        return {"state": "unknown"}
+    if not model.has_skill_gap(row):
+        return {"state": "not-applicable"}
+
+    service = request.app.state.rag
+    role = catalog.get_role(job["roleId"])
+    try:
+        result = await run_in_threadpool(
+            service.next_step, role["name"], catalog.skill_name(skill_id), skill_id, row["topic"],
+        )
+    except (RagUnavailable, LlmUnavailable):
+        return {"state": "unavailable"}
+    if result.refused:
+        return {"state": "insufficient-context"}
+    return {
+        "state": "ready",
+        "text": result.text,
+        "sources": result.sources,
+        "roleId": job["roleId"],
+        "skillId": skill_id,
+        "topic": row["topic"],
+        "profileRevision": comparison["profileRevision"],
+        "vacancyVersion": job["snapshotVersion"],
+    }
 
 
 @router.get("/criteria/{role_id}")
@@ -384,6 +480,54 @@ async def editor_materials(request: Request) -> list[dict[str, Any]]:
     return [_public_material(item) for item in _session(request)["materials"]]
 
 
+@router.post("/editor/quiz-drafts", status_code=201)
+async def create_quiz_draft(request: Request) -> dict[str, Any]:
+    if not _settings(request).editor_available:
+        raise ApiError(403, "Редакция недоступна.")
+    payload = await read_body(request)
+    role_id, skill_id = payload.get("roleId"), payload.get("skillId")
+    role = _roles(request).get(role_id) if isinstance(role_id, str) else None
+    if role is None or not isinstance(skill_id, str) or skill_id not in role["skillIds"]:
+        raise ApiError(400, "Выберите роль и навык из её каталога.")
+    skill = _skills(request)[skill_id]["name"]
+    try:
+        questions, sources = await run_in_threadpool(
+            quiz.generate, request.app.state.rag, role["name"], skill_id, skill,
+        )
+    except (RagUnavailable, LlmUnavailable):
+        raise ApiError(503, "База знаний или модель временно недоступны.") from None
+    except quiz.QuizDraftError:
+        raise ApiError(502, "Модель не собрала корректный тест. Попробуйте ещё раз.") from None
+    if not questions:
+        raise ApiError(422, "Для этого навыка пока недостаточно материалов в базе знаний.")
+    session = _session(request)
+    if not request.state.session_new:
+        latest = request.app.state.store.get(request.state.session_id)
+        if latest is None:
+            raise ApiError(409, "Сессия изменилась. Откройте редакцию повторно.")
+        if not _settings(request).demo_fixtures:
+            model.remove_demo_data(latest)
+        model.add_learning_checks(latest)
+        request.state.session_state = session = latest
+    material_id = f"rag-{uuid.uuid4().hex}"
+    material = {
+        "id": material_id, "roleId": role_id, "level": None, "type": "quiz", "version": 1,
+        "status": "draft", "date": model.portal_date(),
+        "checkTopic": sources[0]["topic"], "skillId": skill_id,
+        "title": f"{skill}: короткая проверка", "topic": sources[0]["title"], "bankVersion": material_id,
+        "limit": "Проверяет только выбранную тему.", "minutes": 3, "content": [],
+        "source": sources[0]["version"],
+        "rights": (
+            "Фрагмент Википедии распространяется по CC BY-SA 4.0. Сведения об авторах доступны в истории статьи."
+            if sources[0].get("licenseUrl")
+            else "Новые формулировки по указанным источникам. Требуется редакторская проверка."
+        ),
+        "sources": sources, "questions": questions, "answersReviewed": False,
+    }
+    session["materials"].append(material)
+    return _public_material(material)
+
+
 @router.post("/editor/materials/{material_id}/{version}/fork")
 async def fork_material(request: Request, material_id: str, version: str) -> dict[str, Any]:
     session = _session(request)
@@ -418,7 +562,13 @@ async def patch_material(request: Request, material_id: str, version: str) -> di
     if not (_valid_text(payload.get("source"), 1000) and _valid_text(payload.get("rights"), 1000)):
         raise ApiError(400, "Заполните источник и права, до 1000 символов в каждом поле.")
     if material["type"] == "quiz":
-        material["questions"] = _edit_questions(material["questions"], payload.get("questions"))
+        previous = material["questions"]
+        submitted = payload.get("questions")
+        updated = _edit_questions(previous, submitted)
+        if "answersReviewed" in material:
+            checked = all(item.get("answer") is not None for item in submitted)
+            material["answersReviewed"] = checked or (material["answersReviewed"] and updated == previous)
+        material["questions"] = updated
     else:
         texts = payload.get("texts")
         values = [
@@ -450,6 +600,8 @@ async def material_status(request: Request, material_id: str, version: str) -> d
     }
     if target not in transitions.get(material["status"], set()):
         raise ApiError(409, "Этот переход недоступен.")
+    if target == "review" and material.get("answersReviewed") is False:
+        raise ApiError(409, "Выберите правильный ответ для каждого вопроса по источникам.")
     if target == "published":
         for prior in session["materials"]:
             if prior["id"] == material_id and prior["status"] == "published":

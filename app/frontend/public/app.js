@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { editorPage, materialDialog } from './editor.js';
 import { knowledgePage } from './knowledge.js';
-import { letterPage, marketPage, vacanciesPage, vacancyPage, vacancyResults } from './market-pages.js';
+import { letterPage, marketPage, nextStepContent, vacanciesPage, vacancyPage, vacancyResults } from './market-pages.js';
 import { overview } from './overview.js';
 import { attemptPage, checksPage, levelsPage, profilePage, renderRoleList, renderSkillList, rolesPage, skillsPage } from './profile-pages.js';
 import { button, empty, escape as e, heading, icon, link } from './ui.js';
@@ -98,7 +98,10 @@ function navigationPanel() {
 
 function layout(content) {
   const label = allNavigation.find(item => item.id === state.page)?.title ?? 'Обзор';
-  const demo = state.data.snapshot.mode === 'demo';
+  const demo = state.page === 'knowledge' ? state.data.knowledgeMode !== 'rag'
+    : state.page === 'vacancies' && state.route[1] ? !loading && state.job?.mode === 'demo'
+    : ['overview','market','vacancies'].includes(state.page) ? state.mode === 'demo'
+    : state.data.snapshot.mode === 'demo';
   const contextRole = state.role
     ? `<a class="context-role" href="#/roles">${e(state.role.name)}</a>`
     : link('Выбрать роль','#/roles','quiet');
@@ -110,7 +113,7 @@ function layout(content) {
     <header class="topbar">
       <div class="topbar-left"><button type="button" class="icon-button mobile-menu" data-action="open-menu" aria-label="Открыть меню">${icon('menu',23)}</button>
       <div class="mobile-brand">${logo}</div><div class="breadcrumb">${e(label)}</div></div>
-      <div class="topbar-right">${demo ? '<span class="demo-badge">Демо-режим</span>' : ''}${contextRole}</div>
+      <div class="topbar-right">${demo ? '<span class="demo-badge">Демоданные</span>' : ''}${contextRole}</div>
     </header>
     <main id="main" class="main" tabindex="-1"${loading ? ' aria-busy="true"' : ''}>${content}</main>
   </div>`;
@@ -201,7 +204,7 @@ async function load(focus = false, keepPage = false, preserve) {
   } else if (page === 'vacancies' && roleId) {
     work = requestMarket(roleId).then(market => ({ market }));
   } else if (state.page === 'overview' && roleId) {
-    work = requestMarket(roleId,state.data.snapshot.mode).then(async market => {
+    work = requestMarket(roleId).then(async market => {
       const job = market.jobs.find(item => item.status === 'active');
       const featured = job ? await api.job(job.id).catch(() => null) : null;
       return { market,featured };
@@ -338,9 +341,23 @@ async function finishCheck() {
   document.querySelector('#main')?.focus();
 }
 
+async function loadNextStep(details) {
+  if (details.dataset.request === 'pending') return;
+  const panel = details.querySelector('[data-next-step-result]');
+  if (panel.contains(document.activeElement)) panel.focus({ preventScroll:true });
+  details.dataset.request = 'pending';
+  panel.innerHTML = nextStepContent({ state:'loading' });
+  const step = await api.nextStep(state.job.id,details.dataset.nextStep)
+    .catch(() => ({ state:'unavailable' }));
+  if (!details.isConnected) return;
+  details.dataset.request = 'done';
+  panel.innerHTML = nextStepContent(step);
+}
+
 const actions = {
   'retry':() => load(true),
   'retry-bootstrap':() => boot(),
+  'retry-next-step':(_,control) => loadNextStep(control.closest('[data-next-step]')),
   'open-menu':() => openDialog(`<div class="dialog-heading"><span id="dialog-title">${logo}</span><button type="button" class="icon-button" data-action="close-dialog" aria-label="Закрыть меню">${icon('x')}</button></div>${navigationPanel()}`,true),
   'close-dialog':() => dialog.close(),
   'choose-role':async (value,control) => {
@@ -455,6 +472,9 @@ document.addEventListener('click',event => {
 
 app.addEventListener('toggle',event => {
   if (!event.target.isConnected) return;
+  if (event.target.dataset.nextStep && event.target.open && !event.target.dataset.request) {
+    void loadNextStep(event.target);
+  }
   if (event.target.dataset.filterGroup === 'vacancy') state.vacancyFiltersOpen = event.target.open;
   if (event.target.dataset.filterGroup === 'market') state.marketFiltersOpen = event.target.open;
   if (event.target.dataset.filterGroup === 'roles') state.roleFiltersOpen = event.target.open;
@@ -570,6 +590,17 @@ document.addEventListener('submit',event => {
       state.question = index < attempt.questions.length - 1 ? index + 1 : null;
       render();
       document.querySelector('#main')?.focus({ preventScroll:true });
+    });
+  } else if (form.id === 'quiz-draft-form') {
+    event.preventDefault();
+    const [roleId,skillId] = new FormData(form).get('target').split('/');
+    void mutate(event.submitter,async () => {
+      const material = await api.createQuizDraft(roleId,skillId);
+      if (state.page !== 'editor') return;
+      state.materialView = { role:roleId, type:'quiz' };
+      await load(false,true);
+      showMaterial(material);
+      notify('Черновик теста готов.');
     });
   } else if (form.id === 'material-form') {
     event.preventDefault();

@@ -41,7 +41,7 @@ def normalize(value):
         return {
             key: normalize(item)
             for key, item in value.items()
-            if not (key == "returnTo" and item is None)
+            if key not in {"knowledgeMode", "quizDraftSkills"} and not (key == "returnTo" and item is None)
         }
     if isinstance(value, list):
         return [normalize(item) for item in value]
@@ -92,6 +92,8 @@ def main() -> int:
                 database_path=Path(folder) / "parity.sqlite3",
                 static_dir=Path(folder) / "no-static",
                 llm_api_key="",
+                demo_fixtures=True,
+                vacancy_snapshot_path=Path(folder) / "vacancies.json",
             )
             python_http = TestClient(create_app(settings))
             python = Client(python_http)

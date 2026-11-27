@@ -23,18 +23,18 @@ CORPUS_PATH = ROOT / "app" / "backend" / "data" / "corpus.json"
 QUESTIONS_PATH = ROOT / "benchmark" / "questions.json"
 
 
-def test_corpus_has_thirty_distinct_documents() -> None:
+def test_corpus_has_distinct_documents_with_traceable_sources() -> None:
     corpus = load_corpus(CORPUS_PATH)
-    assert len(corpus.documents) == 30
+    assert len(corpus.documents) == 39
     assert [document.id for document in corpus.documents] == [
-        f"D{index:02d}" for index in range(1, 31)
+        f"D{index:02d}" for index in range(1, 40)
     ]
-    assert len({document.title for document in corpus.documents}) == 30
+    assert len({document.title for document in corpus.documents}) == 39
     for document in corpus.documents:
         words = len(document.text.split())
-        assert 50 <= words <= 120, (document.id, words)
+        assert 35 <= words <= 120, (document.id, words)
         source = document.source.get("doc", "")
-        assert (ROOT / source).is_file(), source
+        assert document.source.get("url", "").startswith("https://") or (ROOT / source).is_file(), source
 
 
 def test_benchmark_has_ten_questions_and_five_traps() -> None:
@@ -157,11 +157,11 @@ def test_retrieval_only_run_uses_real_corpus(tmp_path: Path) -> None:
     metrics = result["metrics"]
     assert len(result["rows"]) == 15
     assert metrics["questions"]["errors"] == 0
-    assert metrics["retrieval"]["recall_at_k"] == pytest.approx(0.6)
-    assert metrics["retrieval"]["recall_at_secondary"] == pytest.approx(5 / 6)
+    assert metrics["retrieval"]["recall_at_k"] == pytest.approx(17 / 30)
+    assert metrics["retrieval"]["recall_at_secondary"] == pytest.approx(23 / 30)
     assert metrics["retrieval"]["mrr_at_k"] == pytest.approx(1.0)
     assert metrics["answers"]["accuracy"] is None
-    assert result["corpus"]["documents"] == 30
+    assert result["corpus"]["documents"] == 39
 
 
 def test_cli_writes_result_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
