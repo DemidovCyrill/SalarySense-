@@ -479,6 +479,16 @@ def _in_progress_generated(session: dict, role_id: str, skill_id: str) -> dict |
     return None
 
 
+def _previous_questions(session: dict, skill_id: str) -> tuple[str, ...]:
+    attempted = {(attempt["checkId"], attempt["revision"]) for attempt in session["attempts"]}
+    return tuple(
+        question["text"]
+        for material in session["materials"]
+        if material.get("skillId") == skill_id and (material["id"], material["version"]) in attempted
+        for question in material.get("questions", [])
+    )
+
+
 @router.post("/checks/ai-attempts", status_code=201)
 async def generate_ai_attempt(request: Request) -> dict[str, Any]:
     if _settings(request).demo_fixtures:
@@ -498,10 +508,13 @@ async def generate_ai_attempt(request: Request) -> dict[str, Any]:
     skill = _skills(request)[skill_id]["name"]
     try:
         questions, sources = await run_in_threadpool(
-            quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill
+            quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill,
+            _previous_questions(session, skill_id),
         )
     except (RagUnavailable, LlmUnavailable):
         raise ApiError(503, "База знаний или модель временно недоступны.") from None
+    except quiz.RepeatedQuestions:
+        raise ApiError(422, "Не удалось составить новые вопросы по навыку. Попробуй ещё раз.") from None
     except quiz.QuizDraftError:
         raise ApiError(502, "Не удалось проверить варианты ответов. Попробуй составить тест ещё раз.") from None
     if not questions:
@@ -525,6 +538,8 @@ async def generate_ai_attempt(request: Request) -> dict[str, Any]:
             raise ApiError(409, "Роль или отметка навыка изменились. Вернись на карту.")
         if pending := _in_progress_generated(latest, role_id, skill_id):
             return pending
+        if quiz.has_repeats(questions, _previous_questions(latest, skill_id)):
+            raise ApiError(409, "История тестов обновилась. Нажми «Начать тест» ещё раз.")
         latest["materials"].append(bank)
         return _new_attempt(latest, bank, return_to)
 
@@ -790,9 +805,8 @@ async def _answer_quiz_question(request: Request, question: str) -> dict:
     if not questions:
         return knowledge_market.answer(f"В базе пока недостаточно материала, чтобы составить три вопроса по навыку «{skill}».")
     text = "\n".join(f"{index}. {item['text']}" for index, item in enumerate(questions, 1))
-    target = f"{role['id']}/{identifier}" if role and _settings(request).editor_available else None
     return knowledge_market.answer(
-        f"Вопросы для самопроверки · {skill}\n\n{text}", sources, editorTarget=target
+        f"Вопросы для самопроверки · {skill}\n\n{text}", sources, skillId=identifier
     )
 
 

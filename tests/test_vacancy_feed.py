@@ -47,10 +47,21 @@ def test_habr_catalog_counts_tags_and_live_app_has_no_demo(settings, tmp_path, m
         item(2, "Москва", "Россия", "#Docker, #TypeScript"),
         item(3, "Белград", "Сербия", "#React"),
     ]
-    monkeypatch.setattr(feed, "_fetch_habr", lambda _: items)
+    requested_pages = []
+
+    def fetch(_, page=None, specialty=None):
+        if specialty:
+            return []
+        if page:
+            requested_pages.append(page)
+            return [items[1], item(4, "Москва", "Россия", "#TypeScript")]
+        return items
+
+    monkeypatch.setattr(feed, "_fetch_habr", fetch)
     monkeypatch.setattr(feed.time, "sleep", lambda _: None)
     path = tmp_path / "live.json"
-    assert feed.refresh_habr(path) == 2
+    assert feed.refresh_habr(path, pages=2) == 3
+    assert requested_pages == [2]
     with TestClient(create_app(replace(settings, vacancy_snapshot_path=path, demo_fixtures=False))) as client:
         bootstrap = client.get("/api/v1/bootstrap").json()
         assert bootstrap["snapshot"]["source"] == "Хабр Карьера"
@@ -60,16 +71,20 @@ def test_habr_catalog_counts_tags_and_live_app_has_no_demo(settings, tmp_path, m
         role = next(role for role in bootstrap["roles"] if role["id"] == "frontend")
         docker = skill_id("Docker")
         assert role["skillIds"][0] == docker
-        assert role["skillCounts"] == {docker: 2, "react": 1, "typescript": 1}
+        assert role["skillCounts"] == {docker: 2, "react": 1, "typescript": 2}
         assert client.get("/api/v1/market?roleId=frontend&mode=demo").status_code == 400
         assert client.get("/api/v1/vacancies/frontend-1").status_code == 404
         claim = {"roleId": "frontend", "claim": {"id": docker, "rank": 1}}
         assert client.patch("/api/v1/profile", json=claim).status_code == 200
         market = client.get("/api/v1/market?region=Москва&format=Удалённо").json()
-        assert market["active"] == 2
+        assert market["active"] == 3
         assert market["jobs"][0]["matchedListedSkills"] == ["Docker"]
         assert market["jobs"][0]["match"]["profile"] is None
         assert market["salary"]["median"] is None
+        assert market["salary"]["published"] == {
+            "count": 3, "period": None, "tax": None, "currency": "RUB",
+            "median": 200_000, "min": 180_000, "max": 220_000,
+        }
 
 
 def test_imported_snapshot_is_separate_and_has_no_inferred_terms(settings, tmp_path, monkeypatch):

@@ -6,7 +6,7 @@ function renderAnswer({ answer, waiting, error }, demo) {
   if (waiting) return '<div class="knowledge-answer knowledge-loading" role="status"><span class="loader" aria-hidden="true"></span>Ищем ответ…</div>';
   if (error) return `<section class="knowledge-answer knowledge-error" role="alert"><h2>Ответ недоступен</h2><p>${e(error)}</p></section>`;
   if (!answer) return '';
-  const { answer:text, vacancies, editorTarget } = answer;
+  const { answer:text, vacancies, skillId } = answer;
   return `<section class="knowledge-answer" aria-labelledby="knowledge-answer-title">
     <div class="knowledge-answer-heading"><h2 id="knowledge-answer-title">Ответ по базе</h2>${demo ? '<span class="muted">Демо</span>' : ''}</div>
     <p class="knowledge-answer-text" role="status">${e(text.replace(/ ?\[D\d+\]/g,''))}</p>
@@ -14,7 +14,7 @@ function renderAnswer({ answer, waiting, error }, demo) {
       <div><strong>${link(job.title,`#/vacancies/${encodeURIComponent(job.id)}`,'quiet')}</strong>
       <p>${e(job.company)} · ${job.confirmed} из ${job.total} · ${e(job.skills.join(', '))}</p></div>
       <strong>${job.percent}%</strong></li>`).join('')}</ul>` : ''}
-    ${editorTarget ? link('К карте навыков','#/skills','quiet') : ''}
+    ${skillId ? link('К карте навыков','#/skills','quiet') : ''}
   </section>`;
 }
 

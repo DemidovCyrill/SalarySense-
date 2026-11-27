@@ -65,7 +65,6 @@ export function salaryText(salary) {
   return `${amount}${salary.currency ? ` ${salary.currency === 'RUB' ? '₽' : salary.currency}` : ''}`;
 }
 export const status = value => ({ active:['Активна','mint'], stale:['Устарела','amber'], archived:['Архив','neutral'] })[value] ?? ['Статус неизвестен','neutral'];
-export const materialStatus = value => ({ draft:['Черновик','neutral'], review:['На проверке','amber'], published:['Опубликовано','mint'], retired:['Выведено','neutral'] })[value] ?? ['Неизвестно','neutral'];
 export const options = (items, selected) => items.map(item => option(item,selected)).join('');
 export const canStartCheck = (data, check) => data.claimScale !== 'binary' || Number.isInteger(data.profile.claims[check.skillId]);
 export const claimLabel = (data, rank) => data.claimScale === 'binary' ? 'Знаю' : data.experience[rank];

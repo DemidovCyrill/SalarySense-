@@ -71,6 +71,8 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
             path == "/ask" and request.method == "POST" and not settings.demo_fixtures
         )
         is_api = path == "/ask" or uses_session
+        if path.startswith("/api/v1/editor/") and not settings.editor_available:
+            return _error(404, "Действие недоступно.")
         if is_api and not same_origin(request):
             return _error(403, "Источник запроса не совпадает.")
         if uses_session:

@@ -102,7 +102,7 @@ class Settings:
                 os.environ.get("SALARYSENSE_VACANCIES", str(ROOT / "var" / "vacancies.json"))
             ),
             secure_cookies=_env_bool("SALARYSENSE_SECURE_COOKIES", False),
-            editor_available=_env_bool("SALARYSENSE_EDITOR", True),
+            editor_available=_env_bool("SALARYSENSE_EDITOR", False),
             llm_api_key=os.environ.get("OPENROUTER_API_KEY", "").strip(),
             llm_model=os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini").strip(),
             llm_fallbacks=fallbacks,

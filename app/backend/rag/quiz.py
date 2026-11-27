@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from .answer import RagService, build_context
@@ -27,6 +29,40 @@ REVIEW_PROMPT = """Ты проверяешь вопросы по учебном�
 
 class QuizDraftError(Exception):
     """The model did not produce a valid draft."""
+
+
+class RepeatedQuestions(QuizDraftError):
+    """The model did not produce a new set within the retry budget."""
+
+
+def has_repeats(questions: list[dict], previous: tuple[str, ...] = ()) -> bool:
+    def normalized(text: str) -> str:
+        return " ".join(re.findall(r"\w+", text.casefold().replace("ё", "е")))
+
+    seen = [normalized(text) for text in previous]
+    for item in questions:
+        current = normalized(item["text"])
+        if not current or any(
+            current == old or (
+                min(len(current), len(old)) >= 24
+                and SequenceMatcher(None, current, old).ratio() >= 0.88
+            )
+            for old in seen
+        ):
+            return True
+        seen.append(current)
+    return False
+
+
+def _exclusions(previous: tuple[str, ...]) -> str:
+    if not previous:
+        return ""
+    examples = [text[:450] for text in previous[-24:]]
+    return (
+        "\n\nРанее заданные вопросы. Не повторяй их и не перефразируй ту же задачу. "
+        "Используй другие ситуации или другие факты источника.\n"
+        + json.dumps(examples, ensure_ascii=False)
+    )
 
 
 def _clean(value: Any, limit: int) -> str:
@@ -88,7 +124,7 @@ def skills_with_sources(rag: RagService) -> list[str]:
 
 
 def generate(
-    rag: RagService, role: str, skill_id: str, skill: str
+    rag: RagService, role: str, skill_id: str, skill: str, *, previous: tuple[str, ...] = (),
 ) -> tuple[list[dict], list[dict]]:
     results = rag.retrieve(skill, k=len(rag.corpus.documents))
     hits = [
@@ -105,7 +141,10 @@ def generate(
         {"role": "system", "content": SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": f"Роль: {role}\nНавык: {skill}\n\n{build_context(hits, rag.settings.rag_context_chars)}",
+            "content": (
+                f"Роль: {role}\nНавык: {skill}\n\n{build_context(hits, rag.settings.rag_context_chars)}"
+                + _exclusions(previous)
+            ),
         },
     ]
     reply = rag.client().complete(messages, max_tokens=1200)
@@ -127,10 +166,17 @@ def generate(
     return questions, sources
 
 
-def generate_verified(rag: RagService, role: str, skill_id: str, skill: str) -> tuple[list[dict], list[dict]]:
-    questions, sources = generate(rag, role, skill_id, skill)
-    if not questions:
-        return [], []
+def generate_verified(
+    rag: RagService, role: str, skill_id: str, skill: str, previous: tuple[str, ...] = (),
+) -> tuple[list[dict], list[dict]]:
+    for _ in range(2):
+        questions, sources = generate(rag, role, skill_id, skill, previous=previous)
+        if not questions:
+            return [], []
+        if not has_repeats(questions, previous):
+            break
+    else:
+        raise RepeatedQuestions
     sanitized = [{field: item[field] for field in ("text", "options", "sourceId")} for item in questions]
     context = "\n".join(f"[{source['id']}] {source['fragment']}" for source in sources)
     messages = [

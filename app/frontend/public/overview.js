@@ -63,14 +63,14 @@ export function overview(data, market, role, featured) {
   if (!role || !market) return `<div class="overview-page">${intro}</div>`;
 
   const claims = role.skillIds.filter(id => Number.isInteger(profile.claims[id])).length;
-  const verified = new Set(profile.evidence.filter(item => item.total > 0 && item.correct === item.total).map(item => `${item.skillId}/${item.topic}`)).size;
   const { salary } = market;
   const demo = market.source?.mode === 'demo';
-  const salaryInfo = unavailable ? 'Источник недоступен' : salary.median == null ? 'Недостаточно данных для медианы' : `${money(salary.median)} в месяц · ${salary.tax === 'gross' ? 'до налогов' : 'на руки'}`;
+  const salaryInfo = unavailable ? 'Вакансии временно недоступны' : salary.median != null
+    ? `${money(salary.median)} в месяц · ${salary.tax === 'gross' ? 'до налогов' : 'на руки'}`
+    : salary.published ? `${money(salary.published.median)} · по опубликованным вилкам` : 'Зарплаты в объявлениях';
   return `<div class="overview-page">${intro}<div class="overview-columns">
     <section class="overview-workbench"><header><h2>Мой профиль</h2><a href="#/roles">${e(role.name)}</a></header>
       ${activity('Карта навыков',`${claims} из ${role.skillIds.length} навыков заявлено`,'#/skills')}
-      ${activity('Короткие проверки',verified ? `Темы с верными ответами: ${verified}` : 'Можно проверить знание отдельной темы','#/checks')}
     </section>
     <section class="overview-workbench"><header><h2>Рынок по моей роли</h2><p>${e([profile.region,profile.format,demo ? 'демо' : ''].filter(Boolean).join(' · '))}</p></header>
       ${activity('Активные вакансии',unavailable ? 'Источник недоступен' : `В выборке: ${number(market.active)}`,'#/vacancies')}

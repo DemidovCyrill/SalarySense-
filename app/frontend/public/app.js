@@ -1,9 +1,8 @@
 import { api } from './api.js';
-import { editorPage, materialDialog } from './editor.js';
 import { knowledgePage } from './knowledge.js';
 import { letterPage, marketPage, nextStepContent, vacanciesPage, vacancyPage, vacancyResults } from './market-pages.js';
 import { overview } from './overview.js';
-import { attemptPage, checksPage, levelsPage, profilePage, renderRoleList, renderSkillList, rolesPage, skillsPage } from './profile-pages.js';
+import { attemptPage, profilePage, renderRoleList, renderSkillList, rolesPage, skillsPage } from './profile-pages.js';
 import { button, empty, escape as e, heading, icon, link } from './ui.js';
 
 const app = document.querySelector('#app');
@@ -12,11 +11,10 @@ const notice = document.querySelector('#notice');
 const defaultVacancyFilters = { search:'', level:'', status:'active', sort:'newest' };
 const state = {
   data:null, role:null, route:[], page:'overview', direction:'all', roleSearch:'', skillSearch:'', skillView:'all',
-  level:'Intern', criteria:[], checkId:null, returnTo:'#/checks', attempt:null, question:null,
+  returnTo:'#/skills', attempt:null, question:null,
   mode:'demo', market:null, alternativeMarket:null, featured:null, compareRole:'', compare:null,
   roleFiltersOpen:false, marketFiltersOpen:false, vacancyFiltersOpen:false, vacancyFilters:{ ...defaultVacancyFilters },
   job:null, letterText:null, selectedFacts:[],
-  materials:[], materialView:{ role:'all', type:'all' }, activeMaterial:null, draftTarget:'',
   knowledge:{ question:'', answer:null, waiting:false, error:'' },
 };
 
@@ -28,13 +26,10 @@ const navigation = [
 ];
 const profileNav = [
   { id:'roles', title:'Роль и условия', href:'#/roles' },
-  { id:'checks', title:'Проверки', href:'#/checks' },
-  { id:'levels', title:'Уровни', href:'#/levels' },
 ];
 const otherNav = [
   { id:'knowledge', title:'База знаний', href:'#/knowledge' },
   { id:'profile', title:'Настройки', href:'#/profile' },
-  { id:'editor', title:'Редакция', href:'#/editor' },
 ];
 const moreNavigation = [...profileNav,...otherNav];
 const allNavigation = [...navigation,...moreNavigation];
@@ -78,7 +73,7 @@ function updateProfile(profile) {
 }
 
 function navItems(items) {
-  return items.filter(item => item.id !== 'editor' || state.data.editor.available).map(item => {
+  return items.map(item => {
     const active = state.page === item.id;
     return `<a class="nav-item ${active ? 'active' : ''}" href="${item.href}"${active ? ' aria-current="page"' : ''}>${item.title}</a>`;
   }).join('');
@@ -129,18 +124,13 @@ function screen() {
     case 'overview': return overview(state.data,state.market,state.role,state.featured);
     case 'roles': return rolesPage(state);
     case 'skills': return state.role ? skillsPage(state) : chooseRole();
-    case 'levels': return state.role ? levelsPage(state) : chooseRole();
-    case 'checks':
-      if (section === 'attempt') return attemptPage(state);
-      if (!state.role) return chooseRole();
-      return checksPage(state);
+    case 'checks': return attemptPage(state);
     case 'market': return state.role ? marketPage(state) : chooseRole();
     case 'vacancies':
       if (id === 'letter') return letterPage(state);
       if (section) return vacancyPage(state);
       return state.role ? vacanciesPage(state) : chooseRole();
     case 'profile': return profilePage(state);
-    case 'editor': return editorPage(state);
     case 'knowledge': return knowledgePage(state);
     default: return empty('Страница не найдена','Продолжи с экрана обзора.',link('На обзор','#/','primary'),'search');
   }
@@ -177,13 +167,17 @@ function locationOf() {
   return { parts:pathname.split('/').filter(Boolean), params:new URLSearchParams(query) };
 }
 function returnPath(value) {
-  return typeof value === 'string' && /^#\/(checks|skills|vacancies\/[\w-]+)$/.test(value) ? value : '#/checks';
+  return typeof value === 'string' && /^#\/(skills|vacancies\/[\w-]+)$/.test(value) ? value : '#/skills';
 }
 
 async function load(focus = false, keepPage = false, preserve) {
   const current = ++ticket;
   const { parts,params } = locationOf();
   const [page,section,id] = parts;
+  if (page === 'editor' || page === 'levels' || (page === 'checks' && section !== 'attempt')) {
+    history.replaceState(null,'','#/skills');
+    return load(focus,keepPage,preserve);
+  }
   if (state.route[0] === 'vacancies' && state.route[2] === 'letter' && state.job?.id === state.route[1]) {
     letterDrafts.set(state.job.id,{ text:state.letterText, facts:state.selectedFacts });
   }
@@ -191,20 +185,7 @@ async function load(focus = false, keepPage = false, preserve) {
   state.page = page ?? 'overview';
   errorMessage = '';
   loading = false;
-  state.checkId = page === 'checks' && section === 'start' ? id : null;
   state.returnTo = returnPath(params.get('return'));
-  if (page === 'editor') {
-    const target = params.get('target') ?? '';
-    const [targetRole,targetSkill] = target.split('/');
-    const valid = state.data.roles.find(role => role.id === targetRole)?.skillIds.includes(targetSkill);
-    state.draftTarget = valid ? target : '';
-    if (valid) state.materialView = { role:targetRole, type:'quiz' };
-  }
-  if (state.checkId && !state.data.checks.some(check => check.id === state.checkId && check.roleId === state.role?.id)) {
-    errorMessage = 'Проверка для выбранной роли недоступна.';
-    render();
-    return;
-  }
   if (page === 'vacancies' && id === 'letter') {
     const draft = letterDrafts.get(section);
     state.letterText = draft?.text ?? null;
@@ -227,10 +208,6 @@ async function load(focus = false, keepPage = false, preserve) {
       const featured = job ? await api.job(job.id).catch(() => null) : null;
       return { market,featured };
     });
-  } else if (page === 'levels' && roleId) {
-    work = api.criteria(roleId).then(criteria => ({ criteria }));
-  } else if (page === 'editor' && state.data.editor.available) {
-    work = api.materials().then(materials => ({ materials }));
   }
   if (work && !keepPage) {
     loading = true;
@@ -267,16 +244,7 @@ function openDialog(markup, drawer = false) {
 }
 
 dialog.addEventListener('close',() => {
-  if (!dialog.open) {
-    const material = state.activeMaterial;
-    dialog.replaceChildren();
-    state.activeMaterial = null;
-    if (material && state.page === 'editor') {
-      const trigger = [...app.querySelectorAll('[data-action="material"]')]
-        .find(item => item.dataset.value === `${material.id}/${material.version}`);
-      (trigger ?? document.querySelector('#main'))?.focus({ preventScroll:true });
-    }
-  }
+  if (!dialog.open) dialog.replaceChildren();
 });
 
 function confirmDelete() {
@@ -286,39 +254,6 @@ function confirmDelete() {
   openDialog(`<div class="dialog-heading"><div><span class="tile amber">${icon('trash',22)}</span><h2 id="dialog-title">Удалить профиль?</h2><p>${description}</p></div></div>
     <div class="actions"><button type="button" class="button secondary" data-action="close-dialog" autofocus>Отмена</button>
     ${button('Удалить профиль','delete-profile','danger')}</div>`);
-}
-
-function showMaterial(item) {
-  state.activeMaterial = item;
-  openDialog(materialDialog(item,state.data));
-}
-
-function updateMaterialDialog(item) {
-  if (dialog.open && state.activeMaterial?.id === item.id) {
-    showMaterial(item);
-    const title = dialog.querySelector('#dialog-title');
-    title.tabIndex = -1;
-    title.focus({ preventScroll:true });
-  }
-}
-
-function saveMaterial(form) {
-  const input = new FormData(form);
-  const { id,version,type,questions } = state.activeMaterial;
-  const fields = { source:input.get('source'), rights:input.get('rights') };
-  if (type === 'quiz') {
-    fields.questions = questions.map((question,index) => {
-      const answer = input.get(`answer-${index}`);
-      return {
-        text:input.get(`question-${index}`), area:input.get(`area-${index}`),
-        options:question.options.map((_,optionIndex) => input.get(`option-${index}-${optionIndex}`)),
-        answer:answer === '' || answer == null ? null : Number(answer),
-      };
-    });
-  } else {
-    fields.texts = state.data.dimensions.map((_,index) => input.get(`text-${index}`));
-  }
-  return api.saveMaterial(id,version,fields);
 }
 
 async function refreshCatalog() {
@@ -393,9 +328,8 @@ const actions = {
     notify('Роль выбрана.');
   },
   'skill-view':(value,control) => { state.skillView = value; render(preserve(control)); },
-  'choose-level':(value,control) => { state.level = value; render(preserve(control)); },
-  'start-check':async value => {
-    openAttempt(await api.start(value,state.returnTo));
+  'start-check':async (value,control) => {
+    openAttempt(await api.start(value,control.dataset.returnTo ?? '#/skills'));
   },
   'generate-check':async (skill,control) => {
     const origin = location.hash;
@@ -467,30 +401,6 @@ const actions = {
     dialog.close();
     notify('Профиль и результаты удалены.');
     go('#/roles');
-  },
-  'material':value => {
-    const item = state.materials.find(item => `${item.id}/${item.version}` === value);
-    if (item) showMaterial(item);
-  },
-  'fork-material':async () => {
-    const { id,version } = state.activeMaterial;
-    const material = await api.forkMaterial(id,version);
-    await load(false,true);
-    updateMaterialDialog(material);
-    notify('Новая версия создана.');
-  },
-  'material-status':async value => {
-    const { id,version,status } = state.activeMaterial;
-    if (status === 'draft') {
-      const form = dialog.querySelector('#material-form');
-      if (!form.reportValidity()) return;
-      await saveMaterial(form);
-    }
-    const material = await api.materialStatus(id,version,value);
-    await refreshCatalog();
-    await load(false,true);
-    updateMaterialDialog(material);
-    notify('Статус материала обновлён.');
   },
 };
 
@@ -605,9 +515,6 @@ document.addEventListener('change',event => {
   } else if (field.hasAttribute('data-letter-fact')) {
     if (field.checked) state.selectedFacts.push(field.value);
     else state.selectedFacts = state.selectedFacts.filter(id => id !== field.value);
-  } else if (field.dataset.materialFilter) {
-    state.materialView[field.dataset.materialFilter] = field.value;
-    render(preserve(field));
   }
 });
 
@@ -659,25 +566,6 @@ document.addEventListener('submit',event => {
       state.question = index < attempt.questions.length - 1 ? index + 1 : null;
       render();
       document.querySelector('#main')?.focus({ preventScroll:true });
-    });
-  } else if (form.id === 'quiz-draft-form') {
-    event.preventDefault();
-    const [roleId,skillId] = new FormData(form).get('target').split('/');
-    void mutate(event.submitter,async () => {
-      const material = await api.createQuizDraft(roleId,skillId);
-      if (state.page !== 'editor') return;
-      state.materialView = { role:roleId, type:'quiz' };
-      await load(false,true);
-      showMaterial(material);
-      notify('Черновик теста готов.');
-    });
-  } else if (form.id === 'material-form') {
-    event.preventDefault();
-    void mutate(event.submitter,async () => {
-      const material = await saveMaterial(form);
-      await load(false,true);
-      updateMaterialDialog(material);
-      notify('Черновик сохранён.');
     });
   }
 });

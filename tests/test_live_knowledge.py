@@ -112,7 +112,7 @@ def test_chat_generates_python_questions_from_document_without_keys(settings):
     assert all(item["text"] in result["answer"] for item in rows)
     assert result["sources"][0]["id"] == "D40"
     assert result["sources"][0]["url"].startswith("https://docs.python.org/")
-    assert result["editorTarget"].endswith("/python")
+    assert result["skillId"] == "python"
     assert "options" not in result and "questions" not in result
 
 
@@ -124,7 +124,15 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
         for i in range(3)
     ]
     raw = json.dumps(generated)
-    fake = FakeClient([raw, "[0, -1, 2]", raw, "[0, 1, 2]", raw, "[0, 1, 2]"])
+    new_questions = [
+        "В какой момент закрывается файл после выхода из with?",
+        "Что произойдёт, если исключение обработано в except?",
+        "Зачем нужен raise без аргументов внутри except?",
+    ]
+    replacement = json.dumps([
+        {**item, "text": text} for item, text in zip(generated, new_questions, strict=True)
+    ])
+    fake = FakeClient([raw, "[0, -1, 2]", raw, "[0, 1, 2]", raw, raw, raw, replacement, "[0, 1, 2]"])
     app = create_app(settings, rag=RagService(settings, client=fake))
     client = TestClient(app)
     route = "/api/v1/checks/ai-attempts"
@@ -153,4 +161,8 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
     assert done["result"]["correct"] == 3
     assert done["profile"]["evidence"][0]["skillId"] == "python"
     assert done["profile"]["attempts"][0]["generated"] is True
-    assert client.post(route, json=payload).json()["id"] != attempt["id"]
+    assert client.post(route, json=payload).status_code == 422
+    restarted = client.post(route, json=payload).json()
+    assert restarted["id"] != attempt["id"]
+    assert [item["text"] for item in restarted["questions"]] == new_questions
+    assert generated[0]["text"] in fake.calls[-2][1]["content"]

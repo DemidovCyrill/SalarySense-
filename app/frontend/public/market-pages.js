@@ -43,6 +43,24 @@ function salaryContext(salary) {
 
 function salaryPanel(market) {
   const { salary, source } = market;
+  const offers = market.jobs.filter(job => job.status === 'active' && job.salary).slice(0,5);
+  const offerList = offers.length ? `<details class="source-details">
+    <summary>Вакансии с зарплатой</summary>
+    <ul class="row-list offer-list">${offers.map(job => `<li class="list-row"><a href="#/vacancies/${e(job.id)}">${e(job.title)}</a><div><strong>${e(salaryText(job.salary))}</strong><small>${salaryContext(job.salary)}</small></div></li>`).join('')}</ul>
+  </details>` : '';
+  if (salary.median == null && source.mode === 'live') {
+    const published = salary.published;
+    return `<section class="market-salary">
+      <h2>Зарплатные предложения</h2>
+      ${published ? `
+        <div class="market-number"><strong>${money(published.median)}</strong><span>медиана середин опубликованных вилок</span></div>
+        <p>От ${money(published.min)} до ${money(published.max)} · ${number(published.count)} из ${number(market.active)} вакансий</p>
+        ${salaryContext(published) ? `<p class="market-pay-meta">${salaryContext(published)}</p>` : ''}
+      ` : offers.length ? '<p>Работодатели указали отдельные суммы. Их можно посмотреть в объявлениях.</p>'
+        : '<p>В этих вакансиях работодатели пока не указали зарплату.</p>'}
+      ${offerList}
+    </section>`;
+  }
   const reasons = [
     ['Вакансий с указанной зарплатой',salary.salary],
     ['Пригодных вилок',salary.eligible],
@@ -50,7 +68,6 @@ function salaryPanel(market) {
     ['Только одна граница вилки',salary.oneSided],
     ['Несопоставимые или неуказанные условия оплаты',salary.incompatible],
   ];
-  const offers = market.jobs.filter(job => job.status === 'active' && job.salary).slice(0,5);
   const accounting = salary.tax === 'gross' ? 'до налогов' : 'на руки';
   const notEnough = salary.total > 0 && salary.salary === 0;
   return `<section class="market-salary">
@@ -67,10 +84,7 @@ function salaryPanel(market) {
       <dl class="sample-counts">${reasons.map(([label,value]) => `<div><dt>${label}</dt><dd>${number(value)}</dd></div>`).join('')}</dl>
       <p class="muted">${date(source.from)} — ${date(source.date)}</p>
     </details>
-    ${salary.median == null && offers.length ? `<details class="source-details">
-      <summary>Посмотреть отдельные предложения</summary>
-      <ul class="row-list offer-list">${offers.map(job => `<li class="list-row"><a href="#/vacancies/${e(job.id)}">${e(job.title)}</a><div><strong>${e(salaryText(job.salary))}</strong><small>${salaryContext(job.salary)}</small></div></li>`).join('')}</ul>
-    </details>` : ''}
+    ${salary.median == null ? offerList : ''}
   </section>`;
 }
 
@@ -89,19 +103,23 @@ function frequencyPanel(market) {
 function comparison({ data, role, compareRole, compare, market }) {
   const other = data.roles.find(item => item.id === compareRole);
   const choices = option('',compareRole,'Выбрать роль') + data.roles.filter(item => item.id !== role.id).map(item => option(item.id,compareRole,item.name)).join('');
-  const comparable = compare && ['currency','tax','period'].every(key => compare.salary[key] === market.salary[key]) && compare.source.mode === market.source.mode;
-  const row = (name, result) => `<tr>
-    <th scope="row">${e(name)}<small>${date(result.source.date)}</small></th>
-    <td><strong>${result.salary.median == null || !comparable ? 'Недостаточно данных' : money(result.salary.median)}</strong>
-      <small>${number(result.active)} активных · ${number(result.salary.eligible)} вилок в расчёте</small></td>
+  const statistics = ({ salary }) => salary.median == null ? salary.published : { ...salary, count:salary.eligible };
+  const left = statistics(market);
+  const right = compare ? statistics(compare) : null;
+  const different = left && right && (compare.source?.mode !== market.source?.mode ||
+    ['currency','tax','period'].some(key => left[key] !== right[key]));
+  const row = (name, result, stats) => `<tr>
+    <th scope="row">${e(name)}<small>${date(result.source?.date)}</small></th>
+    <td><strong>${stats ? money(stats.median) : 'Нет двусторонних вилок'}</strong>
+      <small>${stats ? `${number(stats.count)} вилок · ${salaryContext(stats)}` : `${number(result.salary.salary)} объявлений с зарплатой`}</small></td>
   </tr>`;
   return `<section class="comparison">
     <header class="section-head"><div><h2>Сравнить роли</h2><p>Регион, формат и режим данных одинаковы для обеих ролей.</p></div>${select('Вторая роль','data-compare-role',choices)}</header>
     ${other && compare ? `<table class="market-comparison">
       <thead><tr><th scope="col">Роль</th><th scope="col">Медиана середин вилок</th></tr></thead>
-      <tbody>${row(role.name,market)}${row(other.name,compare)}</tbody>
+      <tbody>${row(role.name,market,left)}${row(other.name,compare,right)}</tbody>
     </table>` : ''}
-    ${other && compare && !comparable ? callout('Выборки несопоставимы','Для сравнения нужны одинаковые валюта, налоговый режим и период оплаты.') : ''}
+    ${other && different ? callout('Условия оплаты различаются','Сравни условия, указанные рядом с каждой суммой.') : ''}
   </section>`;
 }
 
@@ -256,7 +274,9 @@ function requirement(row, state, job) {
   const unknown = !row.declared && !hasOutcome;
   const canAsk = jobIsRelevant && !unknown && row.mandatory && row.profileShare < 1 && state.data.knowledgeMode === 'rag';
   const check = state.data.checks.find(item => item.roleId === job.roleId && item.skillId === row.id && item.topic === row.topic);
-  const checkPath = check ? `#/checks/start/${check.id}?${new URLSearchParams({ return:`#/vacancies/${job.id}` })}` : '';
+  const live = state.data.claimScale === 'binary';
+  const testId = live ? row.id : check?.id;
+  const canStart = jobIsRelevant && testId && row.checkedShare < 1 && canStartCheck(state.data,{skillId:row.id});
   const assessment = [
     row.declared && 'Заявлено',
     hasOutcome && (row.verified > 0 ? 'Есть проверенная часть' : 'Пока не подтверждено'),
@@ -272,7 +292,8 @@ function requirement(row, state, job) {
         <div data-next-step-result tabindex="-1"></div>
       </details>` : ''}
       ${unknown && jobIsRelevant ? link('Уточнить опыт','#/skills','quiet') : ''}
-      ${check && row.checkedShare < 1 && canStartCheck(state.data,check) && state.role?.id === job.roleId ? link('Пройти проверку',checkPath,'quiet') : ''}
+      ${canStart ? `<button type="button" class="button quiet" data-action="${live ? 'generate-check' : 'start-check'}"
+        data-value="${e(testId)}" data-return-to="#/vacancies/${e(job.id)}">Начать тест</button>` : ''}
     </div>
   </li>`;
 }

@@ -15,6 +15,7 @@ import copy
 import math
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any
 
 from . import catalog
@@ -333,6 +334,30 @@ def _fits(setting: str, value: str, options: list[str]) -> bool:
     return setting == options[0] or setting == value
 
 
+def published_salary(offers: Iterable[dict[str, Any]]) -> dict | None:
+    """Describe published RUB ranges within the same recorded payment terms."""
+    groups: dict[tuple, list[tuple[int, int]]] = {}
+    for offer in offers:
+        salary = offer.get("salary")
+        if not salary or salary["currency"] != "RUB":
+            continue
+        low, high = salary["min"], salary["max"]
+        if low and high and low <= high:
+            groups.setdefault((salary["period"], salary["tax"]), []).append((low, high))
+    if not groups:
+        return None
+    (period, tax), ranges = max(groups.items(), key=lambda item: (
+        len(item[1]), item[0][0] is not None, item[0][1] is not None,
+        str(item[0]),
+    ))
+    return {
+        "count": len(ranges), "period": period, "tax": tax, "currency": "RUB",
+        "median": round_half_up(median((low + high) / 2 for low, high in ranges)),
+        "min": min(low for low, _ in ranges),
+        "max": max(high for _, high in ranges),
+    }
+
+
 def listed_skill_overlap(session: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     if not observed_labels(job):
         return {}
@@ -446,6 +471,7 @@ def market(
     salary = salary_stats(active)
     if mode == "live" and live_source:
         salary["version"] = "salary-v0.1"
+        salary["published"] = published_salary(active)
     return {
         "source": source,
         "roleId": role_id,
