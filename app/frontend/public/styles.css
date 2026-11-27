@@ -241,6 +241,7 @@ input[type="radio"], input[type="checkbox"] { width: 17px; height: 17px; margin:
 .skill-controls { flex: 0 1 225px; }
 .skill-controls select { font-size: 14px; }
 .skill-controls .quiet { margin-top: 4px; }
+.skill-confirmed { margin-top: 5px; }
 .skill-details .text-link { display: inline-block; margin-top: 6px; padding-block: 4px; text-decoration: underline; text-underline-offset: 3px; }
 .skill-evidence { color: var(--amber); }
 .text-link { color: var(--accent); font-size: 13px; }
@@ -300,7 +301,6 @@ input[type="radio"], input[type="checkbox"] { width: 17px; height: 17px; margin:
 .source-details summary { color: var(--accent); width: fit-content; padding-block: 6px; }
 .source-details blockquote { border-left: 2px solid #94aea0; padding-left: 12px; color: var(--text); margin: 5px 0; }
 .evidence-notes { display: grid; gap: 4px; margin: 0; padding-left: 20px; color: var(--muted); font-size: 13px; }
-.explanation-sources { display: flex; flex-wrap: wrap; gap: 5px 10px; }
 .market-filters { align-items: end; }
 .frequency-list { display: grid; gap: 14px; padding: 0; margin: 0 0 12px; list-style: none; }
 .frequency-list > div, .frequency-list > li { display: grid; gap: 5px; min-width: 0; }

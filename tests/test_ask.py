@@ -163,7 +163,7 @@ def test_quiz_draft_requires_source_and_review_before_publication(settings: Sett
     route = "/api/v1/editor/quiz-drafts"
     client.patch("/api/v1/profile", json={"roleId": "qa"})
     assert client.post(route, json={"roleId": "qa", "skillId": "docker"}).status_code == 400
-    assert client.post(route, json={"roleId": "qa", "skillId": "git"}).status_code == 422
+    assert client.post(route, json={"roleId": "mobile", "skillId": "kotlin"}).status_code == 422
     response = client.post(route, json={"roleId": "qa", "skillId": "test-design"})
     assert response.status_code == 201
     draft = response.json()

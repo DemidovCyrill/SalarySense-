@@ -48,11 +48,13 @@
   font-size: 12px;
 }
 
-.vacancy-source-mode {
-  color: var(--accent);
-  font-weight: 670;
+.vacancy-alternatives {
+  margin-top: 24px;
 }
 
+.vacancy-alternatives h2 {
+  margin-bottom: 10px;
+}
 .vacancy-columns {
   display: grid;
   grid-template-columns: minmax(0, 1.7fr) minmax(155px, .8fr);
@@ -253,4 +255,9 @@
   .vacancy-filter-context {
     display: none;
   }
+}
+.vacancy-full-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
 }

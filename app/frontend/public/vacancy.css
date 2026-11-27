@@ -47,6 +47,27 @@
 
 .report-match { margin: 24px 0 28px; }
 .report-match h2 { margin-bottom: 10px; }
+.report-scores-standalone {
+  max-width: 620px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.report-skill-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.report-skill-group {
+  min-width: 0;
+  padding: 10px 12px;
+  border-top: 2px solid var(--line);
+}
+.report-skill-group.confirmed { border-color: var(--accent); }
+.report-skill-group h3 { margin-bottom: 6px; font-size: 14px; }
+.report-skill-group ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding-left: 17px; }
+.report-skill-group li { overflow-wrap: anywhere; }
 .report-match-panel {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(165px, 2fr);
@@ -83,7 +104,7 @@
 }
 .report-gap strong { display: block; color: #775315; font-size: 13px; }
 .report-gap span { color: var(--text); font-size: 14px; }
-.report-unknown, .report-version { margin-top: 4px; font-size: 12px; }
+.report-unknown { margin-top: 4px; font-size: 12px; }
 .report-missing {
   display: flex;
   flex-wrap: wrap;
@@ -100,7 +121,7 @@
   gap: clamp(20px, 3.2vw, 48px);
 }
 .report-content > * { min-width: 0; }
-.report-requirements, .report-evidence, .vacancy-report .explanation-sources { margin: 0; padding: 0; list-style: none; }
+.report-requirements, .report-evidence { margin: 0; padding: 0; list-style: none; }
 .report-requirements { margin-top: 10px; border-top: 1px solid var(--line); }
 .report-requirement {
   display: grid;
@@ -149,10 +170,7 @@
 .report-subhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 11px; }
 .report-subhead small { color: var(--muted); }
 .report-explanations { margin-top: 10px; border-top: 1px solid var(--line); }
-.report-explanations article { padding: 10px 0; border-bottom: 1px solid var(--line); }
-.report-explanations article > p { color: var(--text); font-size: 14px; }
-.vacancy-report .explanation-sources { display: grid; }
-.vacancy-report .explanation-sources li { margin: 5px 0; }
+.report-explanations > p { padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--text); font-size: 14px; }
 
 .report-context {
   border-top: 1px solid var(--line);

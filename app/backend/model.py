@@ -18,12 +18,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import catalog
-from .market_skills import display_label
+from .market_skills import display_label, observed_labels
 from .market_skills import skill_id as listed_skill_id
 
 # Москва живёт в UTC+3 круглый год, отдельная база часовых поясов не нужна.
 MOSCOW = timezone(timedelta(hours=3))
 SCORES = (0.25, 0.5, 0.75, 1.0)
+KNOWN_RANK = len(SCORES) - 1
 DEFAULT_FILTERS = {"region": catalog.REGIONS[0], "format": catalog.FORMATS[0]}
 
 
@@ -71,6 +72,13 @@ def remove_demo_data(session: dict[str, Any]) -> None:
     session["attempts"] = [
         item for item in session["attempts"] if item["checkId"] not in _DEMO_MATERIAL_IDS
     ]
+
+
+def normalize_binary_claims(session: dict[str, Any]) -> None:
+    """Previous positive experience ranks become a single knowledge claim."""
+    claims = session["profile"]["claims"]
+    for skill_id in claims:
+        claims[skill_id] = KNOWN_RANK
 
 
 def new_session(sample: bool, *, demo_fixtures: bool = True) -> dict[str, Any]:
@@ -164,6 +172,10 @@ def public_attempt(session: dict[str, Any], attempt: dict[str, Any]) -> dict[str
         "result": attempt["result"],
         "checkState": "complete" if attempt["result"] else "active",
         "returnTo": attempt.get("returnTo"),
+        **(
+            {"generated": True, "sources": material["sources"]}
+            if material["status"] == "private" else {}
+        ),
         "questions": [
             {"id": index, "text": question["text"], "options": [*question["options"], "Не знаю"]}
             for index, question in enumerate(material["questions"])
@@ -322,16 +334,53 @@ def _fits(setting: str, value: str, options: list[str]) -> bool:
 
 
 def listed_skill_overlap(session: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
-    if "listedSkills" not in job:
+    if not observed_labels(job):
         return {}
     profile = session["profile"]
     claims = profile["claims"] if profile["roleId"] == job["roleId"] else {}
     matches = {}
-    for label in job["listedSkills"]:
+    for label in observed_labels(job):
         identifier = listed_skill_id(label)
         if identifier in claims:
             matches.setdefault(identifier, display_label(label))
     return {"matchedListedSkills": list(matches.values())}
+
+
+def confirmed_topics(evidence: list[dict]) -> set[str]:
+    return {
+        item["skillId"] for item in evidence
+        if item["total"] and item["correct"] == item["total"]
+    }
+
+
+def live_skill_coverage(profile: dict, job: dict, confirmed: set[str]) -> dict | None:
+    if profile["roleId"] != job["roleId"]:
+        return None
+    skills = {}
+    for label in observed_labels(job):
+        identifier = listed_skill_id(label)
+        skills.setdefault(identifier, catalog.SKILLS.get(identifier, {}).get("name", display_label(label)))
+    skills.update({requirement["id"]: requirement["skill"] for requirement in job["requirements"]})
+    if not skills:
+        return None
+    total = len(skills)
+    groups: dict[str, list[str]] = {"confirmed": [], "known": [], "unknown": []}
+    for identifier, label in sorted(skills.items(), key=lambda item: item[1].casefold()):
+        if identifier in confirmed:
+            group = "confirmed"
+        elif identifier in profile["claims"]:
+            group = "known"
+        else:
+            group = "unknown"
+        groups[group].append(label)
+    verified = len(groups["confirmed"])
+    covered = len(groups["known"]) + verified
+    return {
+        **groups, "total": total,
+        "profile": round_half_up(100 * covered / total),
+        "verified": round_half_up(100 * verified / total),
+        "version": "live-skill-coverage-v1",
+    }
 
 
 def market(
@@ -369,7 +418,7 @@ def market(
                 {"id": requirement["id"], "skill": requirement["skill"], "count": 0},
             )
             item["count"] += 1
-        for label in job.get("listedSkills", []):
+        for label in observed_labels(job):
             identifier = listed_skill_id(label)
             if identifier in seen:
                 continue
@@ -381,14 +430,17 @@ def market(
             })
             item["count"] += 1
     evidence = get_evidence(session, role_id)
+    confirmed = confirmed_topics(evidence)
     jobs = []
     for job in offers:
-        summary = {key: value for key, value in job.items() if key != "requirements"}
+        summary = {key: value for key, value in job.items() if key not in {"requirements", "description"}}
+        coverage = live_skill_coverage(session["profile"], job, confirmed) if mode == "live" else None
         jobs.append(
             {
                 **summary,
                 **listed_skill_overlap(session, job),
                 **job_match(session, job["requirements"], role_id, evidence, detailed=False),
+                **({"skillCoverage": {key: coverage[key] for key in ("profile", "verified")}} if coverage else {}),
             }
         )
     salary = salary_stats(active)
@@ -520,9 +572,11 @@ def public_profile(session: dict[str, Any]) -> dict[str, Any]:
             {
                 "id": attempt["id"],
                 "checkId": attempt["checkId"],
+                "skillId": material["skillId"] if material else None,
                 "complete": bool(attempt["result"]),
                 "title": material["title"] if material else None,
                 "scope": material["topic"] if material else None,
+                **({"generated": True} if material and material["status"] == "private" else {}),
             }
         )
     return {
@@ -535,6 +589,7 @@ def public_profile(session: dict[str, Any]) -> dict[str, Any]:
 def make_letter(
     job: dict[str, Any], session: dict[str, Any], facts: list[str],
     roles: dict[str, dict] | None = None, skills: dict[str, dict] | None = None,
+    *, binary_claims: bool = False,
 ) -> str:
     """Черновик письма только из выбранных фактов профиля."""
     role = roles.get(job["roleId"]) if roles is not None else catalog.get_role(job["roleId"])
@@ -547,10 +602,16 @@ def make_letter(
     for skill_id in role["skillIds"]:
         rank = profile["claims"].get(skill_id)
         if isinstance(rank, int) and not isinstance(rank, bool):
+            name = skills[skill_id]["name"]
+            statement = (
+                f"Я знаком(а) с «{name}»."
+                if binary_claims
+                else f"Мой заявленный опыт с «{name}» — {catalog.EXPERIENCE[rank].lower()}."
+            )
             allowed.append(
                 (
                     f"claim:{skill_id}",
-                    f"Мой заявленный опыт с «{skills[skill_id]['name']}» — {catalog.EXPERIENCE[rank].lower()}.",
+                    statement,
                 )
             )
     for item in evidence:

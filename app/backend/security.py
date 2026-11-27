@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import Request, Response
 
 from .config import Settings
-from .model import add_learning_checks, new_session, remove_demo_data
+from .model import add_learning_checks, new_session, normalize_binary_claims, remove_demo_data
 from .store import SessionStore
 
 SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -44,6 +44,7 @@ class SessionService:
         if state is not None:
             if not self.settings.demo_fixtures:
                 remove_demo_data(state)
+                normalize_binary_claims(state)
             add_learning_checks(state)
             return raw, state, False
         session_id = uuid.uuid4().hex

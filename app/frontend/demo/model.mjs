@@ -178,7 +178,7 @@ export function publicProfile(session) {
     evidence:getEvidence(session,session.profile.roleId),
     attempts:session.attempts.filter(item => item.roleId === session.profile.roleId).map(attempt => {
       const material = attemptMaterial(session,attempt);
-      return { id:attempt.id, checkId:attempt.checkId, complete:!!attempt.result, title:material.title, scope:material.topic };
+      return { id:attempt.id, checkId:attempt.checkId, skillId:material.skillId, complete:!!attempt.result, title:material.title, scope:material.topic };
     }),
   };
 }

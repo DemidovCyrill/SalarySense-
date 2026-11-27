@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,27 @@ class SessionStore:
     def delete(self, session_id: str) -> None:
         with self._lock, self._connect() as connection:
             connection.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+
+    def change(self, session_id: str, change: Callable[[dict[str, Any]], dict]) -> dict | None:
+        """Apply a short update to the current state without recreating a deleted session."""
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            state = _normalize(json.loads(row["state"]))
+            result = change(state)
+            connection.execute(
+                "UPDATE sessions SET state = ?, updated_at = ? WHERE id = ?",
+                (
+                    json.dumps(state, ensure_ascii=False, separators=(",", ":")),
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    session_id,
+                ),
+            )
+            return result
 
     def count(self) -> int:
         with self._connect() as connection:

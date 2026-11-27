@@ -13,10 +13,10 @@ const defaultVacancyFilters = { search:'', level:'', status:'active', sort:'newe
 const state = {
   data:null, role:null, route:[], page:'overview', direction:'all', roleSearch:'', skillSearch:'', skillView:'all',
   level:'Intern', criteria:[], checkId:null, returnTo:'#/checks', attempt:null, question:null,
-  mode:'demo', market:null, featured:null, compareRole:'', compare:null,
+  mode:'demo', market:null, alternativeMarket:null, featured:null, compareRole:'', compare:null,
   roleFiltersOpen:false, marketFiltersOpen:false, vacancyFiltersOpen:false, vacancyFilters:{ ...defaultVacancyFilters },
   job:null, letterText:null, selectedFacts:[],
-  materials:[], materialView:{ role:'all', type:'all' }, activeMaterial:null,
+  materials:[], materialView:{ role:'all', type:'all' }, activeMaterial:null, draftTarget:'',
   knowledge:{ question:'', answer:null, waiting:false, error:'' },
 };
 
@@ -161,6 +161,17 @@ function requestMarket(roleId, mode = state.mode) {
   return api.market(roleId,region,format,mode);
 }
 
+async function requestVacancies(roleId) {
+  const { profile, regions, formats } = state.data;
+  const mode = state.mode;
+  const market = await requestMarket(roleId,mode);
+  const hasLocationFilter = profile.region !== regions[0] || profile.format !== formats[0];
+  const alternativeMarket = market.status === 'empty' && !market.source?.stale && hasLocationFilter
+    ? await api.market(roleId,regions[0],formats[0],mode).catch(() => null)
+    : null;
+  return { market, alternativeMarket };
+}
+
 function locationOf() {
   const [pathname, query] = location.hash.slice(1).split('?');
   return { parts:pathname.split('/').filter(Boolean), params:new URLSearchParams(query) };
@@ -182,6 +193,13 @@ async function load(focus = false, keepPage = false, preserve) {
   loading = false;
   state.checkId = page === 'checks' && section === 'start' ? id : null;
   state.returnTo = returnPath(params.get('return'));
+  if (page === 'editor') {
+    const target = params.get('target') ?? '';
+    const [targetRole,targetSkill] = target.split('/');
+    const valid = state.data.roles.find(role => role.id === targetRole)?.skillIds.includes(targetSkill);
+    state.draftTarget = valid ? target : '';
+    if (valid) state.materialView = { role:targetRole, type:'quiz' };
+  }
   if (state.checkId && !state.data.checks.some(check => check.id === state.checkId && check.roleId === state.role?.id)) {
     errorMessage = 'Проверка для выбранной роли недоступна.';
     render();
@@ -202,7 +220,7 @@ async function load(focus = false, keepPage = false, preserve) {
     const comparison = state.compareRole ? requestMarket(state.compareRole) : null;
     work = Promise.all([requestMarket(roleId),comparison]).then(([market,compare]) => ({ market,compare }));
   } else if (page === 'vacancies' && roleId) {
-    work = requestMarket(roleId).then(market => ({ market }));
+    work = requestVacancies(roleId);
   } else if (state.page === 'overview' && roleId) {
     work = requestMarket(roleId).then(async market => {
       const job = market.jobs.find(item => item.status === 'active');
@@ -354,6 +372,14 @@ async function loadNextStep(details) {
   panel.innerHTML = nextStepContent(step);
 }
 
+function openAttempt(attempt) {
+  if (!state.data.profile.attempts.some(item => item.id === attempt.id)) {
+    const { id, checkId, skillId, title, scope, generated } = attempt;
+    state.data.profile.attempts.push({ id,checkId,skillId,title,scope,generated,complete:false });
+  }
+  go(`#/checks/attempt/${attempt.id}`);
+}
+
 const actions = {
   'retry':() => load(true),
   'retry-bootstrap':() => boot(),
@@ -369,17 +395,31 @@ const actions = {
   'skill-view':(value,control) => { state.skillView = value; render(preserve(control)); },
   'choose-level':(value,control) => { state.level = value; render(preserve(control)); },
   'start-check':async value => {
-    const attempt = await api.start(value,state.returnTo);
-    if (!state.data.profile.attempts.some(item => item.id === attempt.id)) {
-      state.data.profile.attempts.push({ id:attempt.id, checkId:attempt.checkId, complete:false });
+    openAttempt(await api.start(value,state.returnTo));
+  },
+  'generate-check':async (skill,control) => {
+    const origin = location.hash;
+    const label = control.innerHTML;
+    control.textContent = 'Составляем…';
+    notify('ИИ составляет три вопроса.');
+    try {
+      const attempt = await api.generateAttempt(skill,control.dataset.returnTo ?? '#/skills');
+      if (location.hash === origin) openAttempt(attempt);
+    } finally {
+      control.innerHTML = label;
     }
-    go(`#/checks/attempt/${attempt.id}`);
   },
   'quiz-question':value => { state.question = Number(value); render(); document.querySelector('#main')?.focus({ preventScroll:true }); },
   'finish-check':finishCheck,
-  'reset-vacancy-filters':() => {
+  'reset-vacancy-filters':async () => {
+    const { profile,regions,formats } = state.data;
+    const region = regions[0];
+    const format = formats[0];
+    const changed = profile.region !== region || profile.format !== format;
+    if (changed) updateProfile(await api.saveProfile({ region,format }));
     state.vacancyFilters = { ...defaultVacancyFilters };
-    render();
+    if (changed) await load();
+    else render();
     document.querySelector('[data-vacancy-filter="search"]')?.focus();
   },
   'use-demo':(value,control) => {
@@ -470,8 +510,34 @@ document.addEventListener('click',event => {
   if (anchor && dialog.open && dialog.classList.contains('drawer')) dialog.close();
 });
 
+async function loadJobDescription(details) {
+  const result = details.querySelector('[data-description-result]');
+  details.dataset.request = 'pending';
+  result.textContent = 'Загружаем описание…';
+  try {
+    const description = await api.jobDescription(details.dataset.jobDescription);
+    const body = document.createElement('p');
+    body.className = 'vacancy-full-description';
+    body.textContent = description.text;
+    result.replaceChildren(body);
+    const added = description.skills.filter(skill => !state.job?.descriptionSkills?.includes(skill));
+    if (added.length) {
+      const skills = document.createElement('p');
+      skills.textContent = `Также упомянуты в описании: ${added.join(', ')}.`;
+      result.append(skills);
+    }
+    details.dataset.request = 'complete';
+  } catch (error) {
+    result.textContent = error.message;
+    delete details.dataset.request;
+  }
+}
+
 app.addEventListener('toggle',event => {
   if (!event.target.isConnected) return;
+  if (event.target.dataset.jobDescription && event.target.open && !event.target.dataset.request) {
+    void loadJobDescription(event.target);
+  }
   if (event.target.dataset.nextStep && event.target.open && !event.target.dataset.request) {
     void loadNextStep(event.target);
   }
@@ -516,11 +582,14 @@ document.addEventListener('change',event => {
   } else if (field.dataset.action === 'save-claim') {
     const id = field.dataset.value;
     const original = state.data.profile.claims[id];
+    const binary = state.data.claimScale === 'binary';
     void mutate(field,async () => {
       try {
-        updateProfile(await api.saveProfile({ claim:{ id,rank:field.value === '' ? null : Number(field.value) } }));
+        const claim = binary ? { id,known:field.value === 'known' }
+          : { id,rank:field.value === '' ? null : Number(field.value) };
+        updateProfile(await api.saveProfile({ claim }));
       } catch (error) {
-        field.value = original ?? '';
+        field.value = binary ? (Number.isInteger(original) ? 'known' : '') : original ?? '';
         throw error;
       }
       render(preserve(field));

@@ -97,7 +97,7 @@ def test_imported_snapshot_is_separate_and_has_no_inferred_terms(settings, tmp_p
     monkeypatch.setattr(feed, "urlopen", reply)
     assert feed.refresh(path, pages=2) == 1
     assert len(urls) == 2
-    assert all("limit=100&offset=0" in url for url in urls)
+    assert all("limit=100" in url and "offset=" not in url for url in urls)
     assert "private@example.org" not in path.read_text(encoding="utf-8")
     assert "contact_person" not in path.read_text(encoding="utf-8")
     client = TestClient(create_app(replace(settings, vacancy_snapshot_path=path)))
@@ -124,6 +124,29 @@ def test_imported_snapshot_is_separate_and_has_no_inferred_terms(settings, tmp_p
     }
     assert client.post(f"{route}/letter", json={"facts": []}).status_code == 200
     assert client.get("/api/v1/vacancies/unknown").status_code == 404
+
+
+def test_import_keeps_distinct_sources_and_extracts_description_skills(settings, tmp_path):
+    path = tmp_path / "vacancies.json"
+    habr = feed._snapshot_source(feed.HABR_SOURCE, feed.HABR_URL, "habr")
+    trud = feed._snapshot_source(feed.SOURCE, feed.SOURCE_URL, "trudvsem")
+    entry = {**VACANCY, "duty": "<p>Работа с React и TypeScript.</p><script>Docker</script>",
+             "requirements": "Связь: mail@example.org"}
+    work_job = feed._normalize(entry, trud)
+    habr_job = {**work_job, "id": "habr-123", "source": feed.HABR_SOURCE}
+    assert feed._update_source(path, habr, {habr_job["id"]: habr_job}) == 1
+    work_job["descriptionSkills"] = feed.SkillMentions([]).find(work_job["description"])
+    assert feed._update_source(path, trud, {work_job["id"]: work_job}) == 2
+    source, jobs = feed.load_snapshot(path)
+    assert set(jobs) == {habr_job["id"], work_job["id"]}
+    assert {provider["source"] for provider in source["providers"]} == {feed.HABR_SOURCE, feed.SOURCE}
+    client = TestClient(create_app(replace(settings, vacancy_snapshot_path=path)))
+    route = f"/api/v1/vacancies/{work_job['id']}"
+    assert "description" not in client.get(route).json()
+    description = client.get(route + "/description").json()
+    assert description["skills"] == ["React", "TypeScript"]
+    assert "<p>" not in description["text"] and "Docker" not in description["text"]
+    assert "mail@example.org" not in description["text"]
 
 
 def test_failed_refresh_preserves_snapshot_and_old_records_are_stale(

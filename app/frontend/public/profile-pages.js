@@ -1,4 +1,4 @@
-import { back, badge, button, callout, date, empty, escape as e, heading, icon, link, option, options, selectControl } from './ui.js';
+import { back, badge, button, callout, canStartCheck, claimLabel, date, empty, escape as e, heading, icon, link, option, options, selectControl } from './ui.js';
 
 const conditionFields = ({ profile, regions, formats }) => `
   <label class="form-field"><span>Регион</span>${selectControl('name="region" data-action="profile-filter"',options(regions,profile.region))}</label>
@@ -44,7 +44,7 @@ export function renderRoleList(state) {
       </div>
       <dl class="role-coverage">
         <div><dt>Навыки</dt><dd>${item.skillIds.length ? `${e(item.catalog ?? 'Каталог')} · ${item.skillIds.length}` : 'Нет каталога'}</dd></div>
-        <div><dt>Критерии</dt><dd>${item.criteria ? data.snapshot.mode === 'demo' ? 'Демо-матрица' : 'Опубликованы' : 'Готовятся'}</dd></div>
+        <div><dt>Критерии</dt><dd>${item.criteriaStatus === 'reference' ? 'Все уровни' : item.criteria ? 'Демо-матрица' : 'Готовятся'}</dd></div>
         <div><dt>Проверки</dt><dd>${checkCount ? `Доступно: ${checkCount}` : 'Готовятся'}</dd></div>
       </dl>
       ${selected ? link('Открыть карту','#/skills','primary') : button('Выбрать роль','choose-role','secondary',item.id)}
@@ -93,23 +93,41 @@ export function renderSkillList(state) {
   return [...groups].map(([group,items]) => `<section class="skill-group">
     <h2>${e(group)}</h2>
     <ul class="row-list skill-rows">${items.map(skill => {
-      const check = checks.find(item => item.skillId === skill.id);
       const confirmed = skill.evidence.findLast(item => item.correct > 0);
+      const fullyConfirmed = skill.evidence.findLast(item => item.total > 0 && item.correct === item.total);
       const latest = skill.evidence.at(-1);
-      const experienceOptions = data.experience.map((label,rank) => option(String(rank),skill.claim === null ? '' : String(skill.claim),label));
+      const reviewedBank = data.profile.attempts.find(item => item.id === (fullyConfirmed ?? latest)?.id)?.checkId;
+      const check = checks.find(item => item.id === reviewedBank) ?? checks.find(item => item.skillId === skill.id);
+      const retake = data.profile.attempts.some(item => item.checkId === check?.id && item.complete);
+      const generated = data.profile.attempts.findLast(item => item.generated && item.skillId === skill.id);
+      const rank = skill.claim === null ? '' : String(skill.claim);
+      const selected = rank ? 'known' : '';
+      const choices = data.claimScale === 'binary'
+        ? option('',selected,'Не знаю') + option('known',selected,'Знаю')
+        : option('',rank,'Не указано') + data.experience.map((label,index) => option(String(index),rank,label)).join('');
+      let testAction = '';
+      if (data.claimScale === 'binary' && selected) {
+        const label = generated || fullyConfirmed ? 'Пройти снова' : 'Составить тест';
+        testAction = generated && !generated.complete
+          ? link('Продолжить тест',attemptHref(generated.id),'quiet')
+          : `<button type="button" class="button quiet" data-action="generate-check" data-value="${e(skill.id)}">${label}<span class="sr-only"> по навыку ${e(skill.name)}</span></button>`;
+      } else if (data.claimScale !== 'binary' && check && canStartCheck(data,check)) {
+        testAction = link(retake ? 'Пройти снова' : 'К проверке',checkHref(check.id) + '?return=' + encodeURIComponent('#/skills'),'quiet');
+      }
       return `<li class="list-row skill-row">
         <div class="skill-details">
           <strong>${e(skill.name)}</strong>
+          ${fullyConfirmed ? `<div class="skill-confirmed">${badge('Тема подтверждена','mint','check')}</div>` : ''}
           ${role.skillCounts ? `<p>Вакансий с навыком: ${role.skillCounts[skill.id] ?? 0}</p>` : ''}
           ${skill.description ? `<p>${e(skill.description)}</p>` : ''}
           ${confirmed ? `<a class="text-link" href="${attemptHref(confirmed.id)}">Результат проверки: ${e(confirmed.scope)} · ${confirmed.correct} из ${confirmed.total}</a>`
             : latest ? '<p class="skill-evidence">Тема не подтверждена</p>' : ''}
         </div>
         <div class="skill-controls">
-          <label class="form-field"><span class="sr-only">Опыт с навыком ${e(skill.name)}</span>
-            ${selectControl(`data-action="save-claim" data-value="${e(skill.id)}"`,option('',skill.claim === null ? '' : null,'Не указано') + experienceOptions.join(''))}
+          <label class="form-field"><span class="sr-only">${data.claimScale === 'binary' ? 'Знакомство с навыком' : 'Опыт с навыком'} ${e(skill.name)}</span>
+            ${selectControl(`data-action="save-claim" data-value="${e(skill.id)}"`,choices)}
           </label>
-          ${check ? link('К проверке',checkHref(check.id) + '?return=' + encodeURIComponent('#/skills'),'quiet') : ''}
+          ${testAction}
         </div>
       </li>`;
     }).join('')}</ul>
@@ -130,11 +148,12 @@ function escoReference(esco, roleId) {
 
 export function skillsPage(state) {
   const { data, role, skillView = 'all', skillSearch = '' } = state;
-  if (!role) return needRole('Карта навыков','Добавь знакомые навыки и отметь, где ты их применял.');
+  if (!role) return needRole('Карта навыков','Выбери роль и отметь знакомые навыки.');
   const declared = role.skillIds.filter(id => claimOf(data.profile,id) !== null).length;
-  const verified = new Set(data.profile.evidence.filter(item => item.correct > 0 && role.skillIds.includes(item.skillId)).map(item => item.skillId)).size;
+  const verified = new Set(data.profile.evidence.filter(item =>
+    item.total > 0 && item.correct === item.total && role.skillIds.includes(item.skillId)).map(item => item.skillId)).size;
   return `<div class="skills-page">
-    ${heading('Карта навыков',`${role.name} · Укажи свой опыт по каждому навыку.`)}
+    ${heading('Карта навыков',`${role.name} · ${data.claimScale === 'binary' ? 'Отметь «Знаю», чтобы составить тест из трёх вопросов.' : 'Укажи свой опыт по каждому навыку.'}`)}
     <div class="skill-summary">
       <p><strong>${declared} из ${role.skillIds.length}</strong> навыков заявлено <span aria-hidden="true">·</span> <strong>${verified}</strong> с проверенной темой</p>
       <div class="actions">${link('Проверки навыков','#/checks','quiet')}${link('Критерии уровней','#/levels','quiet')}</div>
@@ -160,28 +179,33 @@ export function levelsPage(state) {
   const criterionSkill = data.skills[criterion?.topic];
   const claim = criterionSkill ? claimOf(data.profile,criterionSkill.id) : null;
   const evidence = criterionSkill ? getEvidence(data.profile,criterionSkill.id) : [];
+  const calculated = criterion?.content.some(row => row.assessment);
+  const knowledge = criterion?.knowledge;
   return `${heading('Критерии уровней',role.name,link('Карта навыков','#/skills','secondary'))}
     <div class="stack levels-content">
       <div class="chips" role="group" aria-label="Уровень роли">${data.levels.map(item => chip(item,'choose-level',item,item === chosen)).join('')}</div>
       ${criterion ? `
         <section class="levels-criteria">
           <header class="section-head">
-            <div><h2>Что ожидают на уровне ${e(chosen)}</h2><p>${e(criterion.source)} · версия ${e(criterion.version)} · ${date(criterion.date)}</p></div>
+            <div><h2>${calculated ? 'Ориентиры уровня' : 'Что ожидают на уровне'} ${e(chosen)}</h2></div>
           </header>
           <ul class="row-list">
-            ${criterion.content.map(({ dimension,text },index) => `<li class="list-row rubric-row">
+            ${criterion.content.map(({ dimension,text,assessment },index) => `<li class="list-row rubric-row">
               <strong>${e(dimension)}</strong><p>${e(text)}</p>
-              <span class="${index === 1 && claim !== null ? 'text-link' : 'muted'}">${index === 1 && claim !== null ? 'Опыт заявлен' : 'Нет данных об опыте'}</span>
+              <span class="muted">${assessment === 'measurable'
+                ? knowledge ? `Заявлено ${knowledge.declared} из ${knowledge.required} · с подтверждённой темой ${knowledge.withConfirmedTopic} из ${knowledge.required}` : 'Выбери эту роль для расчёта'
+                : assessment ? 'Недостаточно рабочих доказательств'
+                  : index === 1 && claim !== null ? 'Опыт заявлен' : 'Нет данных об опыте'}</span>
             </li>`).join('')}
           </ul>
         </section>
-        <section>
+        ${calculated ? '' : `<section>
           <header class="section-head"><div><h2>Что есть в твоём профиле</h2></div></header>
           <ul class="row-list">
-            ${criterionSkill ? `<li class="list-row"><div><strong>${e(criterionSkill.name)}</strong><p>${claim === null ? 'Опыт не указан' : e(data.experience[claim])}</p></div>${claim === null ? badge('Неизвестно') : badge('Заявлено','lilac')}</li>` : ''}
+            ${criterionSkill ? `<li class="list-row"><div><strong>${e(criterionSkill.name)}</strong><p>${claim === null ? 'Опыт не указан' : e(claimLabel(data,claim))}</p></div>${claim === null ? badge('Неизвестно') : badge('Заявлено','lilac')}</li>` : ''}
             ${evidence.map(item => `<li class="list-row"><div><strong>${e(item.scope)}</strong><p>${item.correct} из ${item.total} · ${date(item.date)}</p></div>${link('К результату',attemptHref(item.id),'quiet')}</li>`).join('')}
           </ul>
-        </section>` : empty('Недостаточно данных','Для этого уровня пока нет опубликованного критерия. Карта навыков и рынок по роли доступны.',link('Открыть рынок','#/market','secondary'),'target')}
+        </section>`}` : empty('Недостаточно данных','Для этого уровня пока нет опубликованного критерия. Карта навыков и рынок по роли доступны.',link('Открыть рынок','#/market','secondary'),'target')}
       ${callout(chosen === 'Lead' || chosen === 'Senior' ? 'Практика и ответственность требуют отдельных свидетельств' : 'Как читать критерии','Таблица описывает ожидания к роли. Короткий квиз подтверждает знание конкретной темы.')}
     </div>`;
 }
@@ -201,7 +225,6 @@ function quizIntro(state, check) {
         <p>В каждом вопросе один вариант ответа. Можно выбрать «Не знаю» и двигаться дальше.</p>
         ${callout('Что остаётся за рамками',check.limit)}
         <div class="actions">${button(inProgress ? 'Продолжить' : 'Начать проверку','start-check','primary',check.id)}</div>
-        <p class="muted note">${e(check.source)} · ${e(check.version)}</p>
       </section>
     </div>`;
 }
@@ -209,14 +232,19 @@ function quizIntro(state, check) {
 export function checksPage(state) {
   const { data, role, checkId } = state;
   if (!role) return needRole('Короткие проверки','Пройди квиз по конкретной теме и посмотри результат.');
-  const checks = currentChecks(state);
-  const unfinished = data.profile.attempts.filter(item => !item.complete && !checks.some(check => check.id === item.checkId));
+  const published = currentChecks(state);
+  const checks = published.filter(check => canStartCheck(data,check));
+  const unfinished = data.profile.attempts.filter(item =>
+    !item.complete && canStartCheck(data,item) && !published.some(check => check.id === item.checkId));
   if (checkId) {
     const check = checks.find(item => item.id === checkId);
     if (check) return quizIntro(state,check);
+    if (published.some(item => item.id === checkId)) {
+      return empty('Сначала отметь навык','Выбери «Знаю» на карте навыков, чтобы открыть проверку.',link('К карте навыков','#/skills','primary'),'shield');
+    }
     const pending = unfinished.find(item => item.checkId === checkId);
     if (pending) return heading(pending.title,pending.scope)
-      + empty('Есть начатая попытка','Можно закончить проверку по версии, с которой ты начал.',link('Продолжить',attemptHref(pending.id),'primary'),'shield');
+      + empty('Есть начатая попытка','Ответы сохранены.',link('Продолжить',attemptHref(pending.id),'primary'),'shield');
     return heading('Проверка недоступна',role.name)
       + empty('Тема отсутствует в каталоге роли','Выбери другую проверку или измени роль.',link('К проверкам','#/checks','secondary'),'shield');
   }
@@ -228,9 +256,11 @@ export function checksPage(state) {
           <div><h2>${e(check.title)}</h2><p>${e(check.scope)}</p>${checkMeta(check,data.snapshot.mode)}</div>
           ${inProgress ? link('Продолжить',attemptHref(inProgress.id),'primary') : link('Открыть проверку',checkHref(check.id),'secondary')}
         </article>`;
-      }).join('')}</section>` : empty('Проверки готовятся','Для этой роли пока нет опубликованных квизов.',link('Открыть карту','#/skills','secondary'),'shield')}
+      }).join('')}</section>` : published.length
+        ? empty('Отметь знакомые навыки','После отметки «Знаю» здесь появятся опубликованные проверки по навыку.',link('Открыть карту','#/skills','primary'),'shield')
+        : empty('Проверки навыков','Выбери навык на карте, чтобы составить тест.',link('Открыть карту','#/skills','secondary'),'shield')}
       ${unfinished.length ? `<section>
-        <header class="section-head"><div><h2>Начатые проверки</h2><p>Можно завершить попытку по исходной версии вопросов.</p></div></header>
+        <header class="section-head"><div><h2>Начатые проверки</h2></div></header>
         <ul class="row-list">${unfinished.map(item => `<li class="list-row check-history">
           <div><strong>${e(item.title)}</strong><p>${e(item.scope)}</p></div>
           ${link('Продолжить',attemptHref(item.id),'primary')}
@@ -247,7 +277,7 @@ export function checksPage(state) {
     </div>`;
 }
 
-function resultPage(attempt, checks) {
+function resultPage(attempt, checks, data) {
   const { result } = attempt;
   const areaLabels = { correct:['Верно','mint','check'], incorrect:['Ошибка','amber','x'], unknown:['Не знаю','neutral'] };
   const returnTo = attempt.returnTo ?? '#/checks';
@@ -262,8 +292,9 @@ function resultPage(attempt, checks) {
         <h2>${e(attempt.scope)}</h2>
         <ul class="row-list">${result.areas.map(area => `<li class="list-row"><strong>${e(area.name)}</strong>${badge(...(areaLabels[area.status] ?? ['На проверке','amber']))}</li>`).join('')}</ul>
         ${callout('Что остаётся за рамками',attempt.limit)}
-        <p class="muted note">${e(attempt.source)} · ${e(attempt.version)}</p>
-        <div class="actions">${link(returnLabel,returnTo,'primary')}${checks.some(item => item.id === attempt.checkId) ? link('Пройти ещё раз',retryHref,'secondary') : ''}</div>
+        <div class="actions">${link(returnLabel,returnTo,'primary')}${attempt.generated && attempt.roleId === data.profile.roleId && canStartCheck(data,attempt)
+          ? `<button type="button" class="button secondary" data-action="generate-check" data-value="${e(attempt.skillId)}" data-return-to="${e(returnTo)}">Пройти ещё раз</button>`
+          : checks.some(item => item.id === attempt.checkId) ? link('Пройти ещё раз',retryHref,'secondary') : ''}</div>
       </section>
     </div>`;
 }
@@ -271,7 +302,7 @@ function resultPage(attempt, checks) {
 export function attemptPage(state) {
   const { attempt } = state;
   if (!attempt) return empty('Попытка недоступна','Открой проверку из списка доступных тем.',link('К проверкам','#/checks','secondary'),'shield');
-  if (attempt.result) return resultPage(attempt,currentChecks(state));
+  if (attempt.result) return resultPage(attempt,currentChecks(state).filter(check => canStartCheck(state.data,check)),state.data);
   const { questions, answers } = attempt;
   const unanswered = questions.findIndex((_,index) => !Object.hasOwn(answers,index));
   const index = state.question ?? (unanswered < 0 ? questions.length - 1 : unanswered);

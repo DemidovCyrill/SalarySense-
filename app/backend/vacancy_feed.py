@@ -10,8 +10,10 @@ import re
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from itertools import zip_longest
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -21,8 +23,14 @@ from xml.etree import ElementTree
 
 from . import catalog
 from .config import Settings
+from .vacancy_description import (
+    DescriptionUnavailable,
+    SkillMentions,
+    fetch_description,
+    plain_description,
+)
 
-API_URL = "https://opendata.trudvsem.ru/api/v1/vacancies"
+API_URL = "http://opendata.trudvsem.ru/api/v1/vacancies"
 SOURCE = "Работа России"
 SOURCE_URL = "https://trudvsem.ru/"
 HABR_SOURCE = "Хабр Карьера"
@@ -36,8 +44,16 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 # The API searches full text. A second check on the title prevents assignments
 # based on a technology or another role mentioned only in the description.
 ROLE_TERMS = {
-    "frontend": ("frontend", "фронтенд", "front-end"),
-    "backend": ("backend", "бэкенд", "бекенд", "back-end", "разработчик java", "java разработчик"),
+    "frontend": (
+        "frontend", "фронтенд", "front-end", "react разработчик", "разработчик react",
+        "react developer", "angular developer",
+    ),
+    "backend": (
+        "backend", "бэкенд", "бекенд", "back-end", "разработчик java", "java разработчик",
+        "java developer", "python developer", "разработчик python", "python разработчик",
+        "golang developer", "разработчик golang", "golang разработчик", "разработчик go",
+        "go developer", "php developer", "разработчик php", "php разработчик",
+    ),
     "mobile": (
         "mobile developer",
         "мобильный разработчик",
@@ -45,28 +61,43 @@ ROLE_TERMS = {
         "android разработчик",
         "разработчик ios",
         "ios разработчик",
+        "ios developer",
+        "android developer",
+        "kotlin android",
     ),
-    "qa": ("qa", "инженер по тестированию", "тестировщик"),
-    "devops": ("devops", "девопс"),
+    "qa": ("qa", "инженер по тестированию", "тестировщик", "sdet", "test automation engineer"),
+    "devops": ("devops", "девопс", "sre", "site reliability engineer"),
     "security": ("информационная безопасность", "информационной безопасности", "security engineer"),
     "analyst": ("аналитик данных", "data analyst"),
     "ml": ("ml инженер", "ml engineer", "машинного обучения"),
-    "designer": ("продуктовый дизайнер", "product designer"),
-    "pm": ("продакт менеджер", "менеджер продукта", "product manager"),
-    "lead": ("tech lead", "технический лидер", "тимлид"),
+    "designer": ("продуктовый дизайнер", "product designer", "ux designer", "ux дизайнер"),
+    "pm": ("продакт менеджер", "менеджер продукта", "product manager", "product owner"),
+    "lead": ("tech lead", "технический лидер", "тимлид", "руководитель команды разработки"),
 }
 HABR_QUERIES = (
     "",
     "frontend",
+    "React",
+    "Angular",
     "backend",
+    "Golang",
+    "Python разработчик",
+    "Java разработчик",
+    "PHP разработчик",
     "android",
+    "Kotlin",
+    "iOS",
     "QA",
+    "тестировщик",
     "DevOps",
+    "SRE",
     "информационная безопасность",
     "аналитик данных",
     "machine learning",
     "продуктовый дизайнер",
+    "UX",
     "product manager",
+    "product owner",
     "tech lead",
 )
 LEVEL_TAGS = {value.casefold(): value for value in catalog.LEVELS}
@@ -175,6 +206,21 @@ def _normalize(entry: dict, source: dict) -> dict | None:
     region = entry.get("region")
     employer = _text(company.get("name"), 200) if isinstance(company, dict) else ""
     region_name = _text(region.get("name"), 100) if isinstance(region, dict) else ""
+    segments = [
+        plain_description(value) for field in ("duty", "requirements", "qualification")
+        if isinstance(value := entry.get(field), str) and value.strip()
+    ]
+    description = "\n\n".join(dict.fromkeys(segments))
+    description = re.sub(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}", "[контакт скрыт]", description, flags=re.I)
+    description = re.sub(r"(?<!\d)(?:\+7|8)(?:[\s().-]*\d){10}(?!\d)", "[контакт скрыт]", description)
+    skills = entry.get("skills")
+    tags = []
+    if isinstance(skills, list):
+        for item in skills:
+            name = _text(item.get("name") if isinstance(item, dict) else item, 80)
+            if name and HABR_TAG.fullmatch(name):
+                tags.append(name)
+    level = next((LEVEL_TAGS[word] for word in _words(title).split() if word in LEVEL_TAGS), None)
     return {
         "id": vacancy_id,
         "roleId": role_id,
@@ -182,7 +228,7 @@ def _normalize(entry: dict, source: dict) -> dict | None:
         "company": employer,
         "region": REGION_NAMES.get(_words(region_name), region_name),
         "format": FORMATS.get(_words(_text(entry.get("schedule"), 80))),
-        "level": None,
+        "level": level,
         "mode": "live",
         "source": SOURCE,
         "snapshotVersion": source["version"],
@@ -192,21 +238,27 @@ def _normalize(entry: dict, source: dict) -> dict | None:
         "status": "active",
         "salary": _salary(entry),
         "requirements": [],
+        **({"listedSkills": list(dict.fromkeys(tags))} if tags else {}),
+        **({"description": description} if description else {}),
     }
 
 
 def _fetch_page(term: str, offset: int) -> list[dict]:
-    query = urlencode({"text": term, "limit": PAGE_SIZE, "offset": offset})
+    params = {"text": term, "limit": PAGE_SIZE}
+    if offset:
+        params["offset"] = offset
+    query = urlencode(params)
     request = Request(f"{API_URL}?{query}", headers={"User-Agent": "SalarySense/0.1"})
     try:
-        with urlopen(request, timeout=12) as response:
+        with urlopen(request, timeout=18) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
         if len(body) > MAX_RESPONSE_BYTES:
             raise FeedError("Ответ источника превысил допустимый размер.")
         payload = json.loads(body)
         if str(payload["status"]) != "200":
             raise FeedError("Источник вернул ошибку в ответе API.")
-        rows = payload["results"]["vacancies"]
+        results = payload.get("results") or {}
+        rows = results.get("vacancies", [])
         if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
             raise FeedError("Получена неверная страница вакансий.")
         if any(not isinstance(row["vacancy"], dict) for row in rows):
@@ -229,20 +281,44 @@ def _snapshot_source(name: str, url: str, prefix: str) -> dict:
     }
 
 
+def _trudvsem_search(term: str, pages: int) -> list[dict]:
+    result = []
+    for offset in range(pages):
+        entries = _fetch_page(term, offset)
+        result.extend(entries)
+        if len(entries) < PAGE_SIZE:
+            break
+    return result
+
+
 def refresh(path: Path, pages: int) -> int:
     source = _snapshot_source(SOURCE, SOURCE_URL, "trudvsem")
     jobs = {}
-    for terms in ROLE_TERMS.values():
-        for term in terms:
-            for offset in range(pages):
-                entries = _fetch_page(term, offset)
-                for entry in entries:
-                    if job := _normalize(entry, source):
-                        jobs.setdefault(job["id"], job)
-                time.sleep(0.25)
-                if len(entries) < PAGE_SIZE:
-                    break
-    return _save_snapshot(path, source, jobs)
+    terms = tuple(dict.fromkeys(term for names in ROLE_TERMS.values() for term in names[:3]))
+    failures = {}
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        pending = {term: workers.submit(_trudvsem_search, term, pages) for term in terms}
+        for term, task in pending.items():
+            try:
+                entries = task.result()
+            except FeedError as error:
+                failures[term] = error
+                print(f"{term}: {error}", file=sys.stderr)
+                continue
+            for entry in entries:
+                if job := _normalize(entry, source):
+                    jobs.setdefault(job["id"], job)
+    if failures:
+        if not jobs:
+            raise next(iter(failures.values()))
+        source["failedQueries"] = list(failures)
+    matcher = SkillMentions(
+        skill for job in jobs.values() for skill in job.get("listedSkills", [])
+    )
+    for job in jobs.values():
+        if job.get("description"):
+            job["descriptionSkills"] = matcher.find(job["description"], job.get("listedSkills", []))
+    return _update_source(path, source, jobs)
 
 
 def _habr_salary(raw: str) -> dict | None:
@@ -341,7 +417,28 @@ def _fetch_habr(term: str) -> list[ElementTree.Element]:
         ) from error
 
 
-def refresh_habr(path: Path) -> int:
+def enrich_habr_jobs(jobs: dict, limit: int) -> None:
+    if not limit:
+        return
+    mentions = SkillMentions(label for job in jobs.values() for label in job.get("listedSkills", []))
+    groups: dict[str, list] = {}
+    for job in jobs.values():
+        if "descriptionSkills" not in job:
+            groups.setdefault(job["roleId"], []).append(job)
+    queue = [job for group in zip_longest(*groups.values()) for job in group if job][:limit]
+
+    def enrich(job: dict) -> None:
+        try:
+            body = fetch_description(job["url"])
+        except DescriptionUnavailable:
+            return
+        job["descriptionSkills"] = mentions.find(body, job.get("listedSkills", []))
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(enrich, queue))
+
+
+def refresh_habr(path: Path, detail_limit: int = 0) -> int:
     source = _snapshot_source(HABR_SOURCE, HABR_URL, "habr")
     jobs = {}
     failures = []
@@ -358,7 +455,37 @@ def refresh_habr(path: Path) -> int:
         time.sleep(0.25)
     if failures and jobs:
         source["failedQueries"] = failures
-    return _save_snapshot(path, source, jobs)
+    old_source, old_jobs = load_snapshot(path)
+    if old_source and old_source["date"] == source["date"]:
+        for job in jobs.values():
+            old = old_jobs.get(job["id"], {})
+            if old.get("published") == job["published"] and "descriptionSkills" in old:
+                job["descriptionSkills"] = old["descriptionSkills"]
+    enrich_habr_jobs(jobs, detail_limit)
+    return _update_source(path, source, jobs)
+
+
+def _update_source(path: Path, source: dict, jobs: dict) -> int:
+    if not jobs:
+        raise FeedError("Источник не вернул вакансий, которые удалось сопоставить с ИТ-ролями.")
+    previous, saved = load_snapshot(path)
+    if not previous:
+        return _save_snapshot(path, source, jobs)
+    retained = {
+        identifier: job for identifier, job in saved.items()
+        if job["source"] != source["source"]
+        or (source.get("failedQueries") and not job_is_stale(job))
+    }
+    providers = {
+        item["source"]: item for item in previous.get("providers", [previous])
+        if item["source"] != source["source"]
+    }
+    providers[source["source"]] = source
+    if len(providers) == 1:
+        return _save_snapshot(path, source, retained | jobs)
+    combined = _snapshot_source("Российские вакансии", "", "market")
+    combined["providers"] = list(providers.values())
+    return _save_snapshot(path, combined, retained | jobs)
 
 
 def _save_snapshot(path: Path, source: dict, jobs: dict) -> int:
@@ -403,12 +530,22 @@ def load_snapshot(path: Path) -> tuple[dict | None, dict[str, dict]]:
 
 
 def is_stale(source: dict) -> bool:
+    if "providers" in source:
+        return all(is_stale(provider) for provider in source["providers"])
     return datetime.now(UTC).date() - date.fromisoformat(source["date"]) >= STALE_AFTER
+
+
+def job_is_stale(job: dict) -> bool:
+    return is_stale({"date": job["fetched"]})
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Обновить локальный снимок реальных вакансий")
-    parser.add_argument("--source", choices=("habr", "trudvsem"), default="habr")
+    parser.add_argument("--source", choices=("all", "habr", "trudvsem"), default="all")
+    parser.add_argument(
+        "--detail-limit", type=int, default=150, metavar="0..200",
+        help="сколько оригиналов Хабр Карьеры проверить на упоминания навыков",
+    )
     parser.add_argument(
         "--pages",
         type=int,
@@ -417,11 +554,19 @@ def main() -> int:
         help="максимум страниц на один поисковый запрос (по умолчанию 1)",
     )
     args = parser.parse_args()
+    if not 0 <= args.detail_limit <= 200:
+        parser.error("--detail-limit: допустимы значения от 0 до 200")
     path = Settings.from_env().vacancy_snapshot_path
-    try:
-        count = refresh_habr(path) if args.source == "habr" else refresh(path, args.pages)
-    except (FeedError, OSError) as error:
-        print(error, file=sys.stderr)
+    refreshers = {"habr": (refresh_habr, args.detail_limit), "trudvsem": (refresh, args.pages)}
+    selected = refreshers if args.source == "all" else (args.source,)
+    count = None
+    for identifier in selected:
+        load, limit = refreshers[identifier]
+        try:
+            count = load(path, limit)
+        except (FeedError, OSError) as error:
+            print(f"{identifier}: {error}", file=sys.stderr)
+    if count is None:
         return 1
     print(f"Вакансий в снимке: {count}. Файл: {path}")
     return 0

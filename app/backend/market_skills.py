@@ -64,6 +64,10 @@ def display_label(label: str) -> str:
     return LABELS.get(key(label), label)
 
 
+def observed_labels(job: dict) -> list[str]:
+    return [*job.get("listedSkills", []), *job.get("descriptionSkills", [])]
+
+
 class MarketSkills:
     def __init__(self, jobs: list[dict]) -> None:
         self.skills = dict(catalog.SKILLS)
@@ -72,7 +76,7 @@ class MarketSkills:
             if job["status"] != "active":
                 continue
             tags = {}
-            for label in job.get("listedSkills", []):
+            for label in observed_labels(job):
                 identifier = skill_id(label)
                 tags[identifier] = label
                 self.skills.setdefault(

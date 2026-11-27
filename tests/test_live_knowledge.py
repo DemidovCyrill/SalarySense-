@@ -1,0 +1,156 @@
+"""Production knowledge answers, evidence gating and versioned rubrics."""
+
+import json
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+
+from app.backend import catalog
+from app.backend import vacancy_feed as feed
+from app.backend.rag.answer import RagService
+from app.backend.server import create_app
+from tests.support import FakeClient
+
+
+def test_live_skills_and_vacancies_use_session_evidence(settings):
+    settings = replace(settings, demo_fixtures=False)
+    source = feed._snapshot_source(feed.HABR_SOURCE, feed.HABR_URL, "habr")
+    template = {
+        "roleId": "backend",
+        "company": "Работодатель",
+        "region": "Москва",
+        "format": "Удалённо",
+        "mode": "live",
+        "source": feed.HABR_SOURCE,
+        "snapshotVersion": source["version"],
+        "published": source["date"],
+        "fetched": source["date"],
+        "status": "active",
+        "salary": None,
+        "requirements": [],
+        "level": "Middle",
+    }
+    jobs = {}
+    for number, labels in enumerate((["SQL", "PostgreSQL"], ["SQL", "Python", "Git"], ["Python"]), 1):
+        identifier = f"habr-{number}"
+        jobs[identifier] = {
+            **template,
+            "id": identifier,
+            "title": f"Middle Backend {number}",
+            "listedSkills": labels,
+            "url": f"https://career.habr.com/vacancies/{number}",
+        }
+    feed._save_snapshot(settings.vacancy_snapshot_path, source, jobs)
+    client = TestClient(create_app(settings))
+    init = client.get("/api/v1/bootstrap").json()
+    assert init["claimScale"] == "binary"
+    for role in init["roles"]:
+        rubric = client.get(f"/api/v1/criteria/{role['id']}").json()
+        assert {item["level"] for item in rubric} == set(catalog.LEVELS)
+        assert all(
+            [row["dimension"] for row in item["content"]] == catalog.DIMENSIONS for item in rubric
+        )
+    client.patch("/api/v1/profile", json={"roleId": "backend"})
+    client.patch("/api/v1/profile", json={"claim": {"id": "git", "known": True}})
+
+    demand = client.post("/ask", json={"question": "Какие навыки нужны на мидл backend?"}).json()
+    assert "Middle" in demand["answer"] and "SQL — 2 из 3" in demand["answer"]
+    assert demand["sources"][0]["version"] == "levels-v1"
+    query = {"question": "Подбери вакансии под меня"}
+    assert "хотя бы одну проверку" in client.post("/ask", json=query).json()["answer"]
+
+    check_id = "backend-sql-integrity"
+    material = next(item for item in catalog.LEARNING_CHECKS if item["id"] == check_id)
+    start = f"/api/v1/checks/{check_id}/attempts"
+    assert client.post(start, json={}).status_code == 409
+    claim = {"id": material["skillId"], "known": True}
+    profile = client.patch("/api/v1/profile", json={"claim": claim}).json()
+    assert material["skillId"] in profile["claims"]
+    assert "хотя бы одну проверку" in client.post("/ask", json=query).json()["answer"]
+    attempt = client.post(start, json={}).json()
+    path = f"/api/v1/attempts/{attempt['id']}"
+    for index, question in enumerate(material["questions"]):
+        assert client.put(f"{path}/answers/{index}", json={"option": question["answer"]}).is_success
+    done = client.post(f"{path}/finish").json()
+    assert done["result"]["correct"] == done["result"]["total"]
+    assert done["profile"]["attempts"][0]["skillId"] == material["skillId"]
+    assert client.post(start, json={}).json()["id"] != attempt["id"]
+    result = client.post("/ask", json=query).json()
+    assert [item["percent"] for item in result["vacancies"]] == [100, 33]
+    assert result["sources"][0]["url"] == jobs["habr-1"]["url"]
+    detail = client.get("/api/v1/vacancies/habr-2").json()["skillCoverage"]
+    assert detail["confirmed"] == ["SQL"] and detail["known"] == ["Git"] and detail["unknown"] == ["Python"]
+    assert (detail["profile"], detail["verified"], detail["total"]) == (67, 33, 3)
+    criterion = next(
+        item for item in client.get("/api/v1/criteria/backend").json() if item["level"] == "Middle"
+    )
+    assert criterion["knowledge"]["withConfirmedTopic"] == 1
+    assert [row["assessment"] for row in criterion["content"]] == ["measurable"] + [
+        "no-evidence"
+    ] * 4
+    client.patch("/api/v1/profile", json={"claim": {**claim, "known": False}})
+    assert client.post(start, json={}).status_code == 409
+
+
+def test_chat_generates_python_questions_from_document_without_keys(settings):
+    settings = replace(settings, demo_fixtures=False)
+    rows = [
+        {
+            "text": f"Вопрос {i} по Python",
+            "area": "Исключения",
+            "options": ["Один", "Два", "Три", "Четыре"],
+            "answer": i,
+            "sourceId": "D40",
+        }
+        for i in range(3)
+    ]
+    fake = FakeClient([json.dumps(rows)])
+    client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
+    result = client.post(
+        "/ask", json={"question": "Составь вопросы для проверки навыка Python?"}
+    ).json()
+    assert all(item["text"] in result["answer"] for item in rows)
+    assert result["sources"][0]["id"] == "D40"
+    assert result["sources"][0]["url"].startswith("https://docs.python.org/")
+    assert result["editorTarget"].endswith("/python")
+    assert "options" not in result and "questions" not in result
+
+
+def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
+    settings = replace(settings, demo_fixtures=False)
+    generated = [
+        {"text": f"Вопрос {i} по Python", "area": "Исключения",
+         "options": ["Один", "Два", "Три", "Четыре"], "answer": i, "sourceId": "D40"}
+        for i in range(3)
+    ]
+    raw = json.dumps(generated)
+    fake = FakeClient([raw, "[0, -1, 2]", raw, "[0, 1, 2]", raw, "[0, 1, 2]"])
+    app = create_app(settings, rag=RagService(settings, client=fake))
+    client = TestClient(app)
+    route = "/api/v1/checks/ai-attempts"
+    client.patch("/api/v1/profile", json={"roleId": "analyst"})
+    payload = {"skillId": "python"}
+    assert client.post(route, json=payload).status_code == 409
+    assert fake.calls == []
+    client.patch("/api/v1/profile", json={"claim": {"id": "python", "known": True}})
+    assert client.post(route, json=payload).status_code == 502
+    assert client.get("/api/v1/profile").json()["attempts"] == []
+    started = client.post(route, json=payload)
+    assert started.status_code == 201
+    attempt = started.json()
+    assert attempt["generated"] and len(attempt["questions"]) == 3
+    assert all(len(question["options"]) == 5 and "answer" not in question for question in attempt["questions"])
+    assert '"answer":' not in fake.calls[-1][1]["content"]
+    assert attempt["sources"][0]["id"] == "D40"
+    assert client.post(route, json=payload).json()["id"] == attempt["id"]
+    assert len(fake.calls) == 4
+    assert not any(item["id"] == attempt["checkId"] for item in client.get("/api/v1/editor/materials").json())
+    path = f"/api/v1/attempts/{attempt['id']}"
+    assert TestClient(app).get(path).status_code == 404
+    for i, item in enumerate(generated):
+        assert client.put(f"{path}/answers/{i}", json={"option": item["answer"]}).is_success
+    done = client.post(path + "/finish").json()
+    assert done["result"]["correct"] == 3
+    assert done["profile"]["evidence"][0]["skillId"] == "python"
+    assert done["profile"]["attempts"][0]["generated"] is True
+    assert client.post(route, json=payload).json()["id"] != attempt["id"]

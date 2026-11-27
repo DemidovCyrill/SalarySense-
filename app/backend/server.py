@@ -23,7 +23,7 @@ from .market_skills import MarketSkills
 from .rag.answer import RagService
 from .security import SessionService, same_origin
 from .store import SessionStore
-from .vacancy_feed import is_stale, load_snapshot
+from .vacancy_feed import is_stale, job_is_stale, load_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +54,10 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     app.state.vacancy_source, app.state.live_jobs = load_snapshot(settings.vacancy_snapshot_path)
     source = app.state.vacancy_source
     live_jobs = app.state.live_jobs
-    app.state.market_skills = MarketSkills(
-        list(live_jobs.values()) if source and not is_stale(source) else []
-    )
+    for job in live_jobs.values():
+        if job["status"] == "active" and (is_stale(source) or job_is_stale(job)):
+            job["status"] = "stale"
+    app.state.market_skills = MarketSkills(list(live_jobs.values()))
 
     app.include_router(api.router, prefix="/api/v1")
     app.add_api_route("/ask", api.ask, methods=["POST"], name="ask")
@@ -66,7 +67,9 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     @app.middleware("http")
     async def session_and_headers(request: Request, call_next):
         path = request.url.path
-        uses_session = path.startswith("/api/v1/")
+        uses_session = path.startswith("/api/v1/") or (
+            path == "/ask" and request.method == "POST" and not settings.demo_fixtures
+        )
         is_api = path == "/ask" or uses_session
         if is_api and not same_origin(request):
             return _error(403, "Источник запроса не совпадает.")
@@ -76,7 +79,9 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
             request.state.session_state = state
             request.state.session_new = created
         response = await call_next(request)
-        if uses_session and (response.status_code < 400 or request.state.session_new):
+        if uses_session and not getattr(request.state, "session_committed", False) and (
+            request.state.session_new or (path != "/ask" and response.status_code < 400)
+        ):
             app.state.sessions.commit(request, response, request.state.session_state)
         if is_api:
             response.headers.setdefault("Cache-Control", "no-store")

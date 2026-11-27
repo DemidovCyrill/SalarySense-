@@ -18,12 +18,14 @@ from typing import Any
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, model
+from . import catalog, knowledge_market, model
 from .errors import ApiError
+from .level_criteria import for_role as calculated_criteria
 from .rag import quiz
 from .rag.answer import RagUnavailable
 from .rag.llm import LlmUnavailable
-from .vacancy_feed import is_stale
+from .vacancy_description import DescriptionUnavailable, SkillMentions, fetch_description
+from .vacancy_feed import is_stale, job_is_stale
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +142,7 @@ def _material(session: dict[str, Any], material_id: str, version: Any) -> dict[s
     except (TypeError, ValueError):
         raise ApiError(404, "Версия материала не найдена.") from None
     for item in session["materials"]:
-        if item["id"] == material_id and item["version"] == number:
+        if item["id"] == material_id and item["version"] == number and item["status"] != "private":
             return item
     raise ApiError(404, "Версия материала не найдена.")
 
@@ -167,12 +169,13 @@ async def bootstrap(request: Request) -> dict[str, Any]:
         "roles": [
             {
                 **role,
-                "criteria": any(
+                "criteria": not fixtures or any(
                     item["roleId"] == role["id"]
                     and item["type"] == "criterion"
                     and item["status"] == "published"
                     for item in session["materials"]
                 ),
+                **({} if fixtures else {"criteriaStatus": "reference"}),
             }
             for role in _roles(request).values()
         ],
@@ -183,6 +186,7 @@ async def bootstrap(request: Request) -> dict[str, Any]:
         "regions": _regions(request),
         "formats": catalog.FORMATS,
         "experience": catalog.EXPERIENCE,
+        **({} if fixtures else {"claimScale": "binary"}),
         "checks": model.published_checks(session),
         "snapshot": catalog.SNAPSHOT if fixtures else (source or {"mode": "live"}),
         "knowledgeMode": "rag",
@@ -219,6 +223,10 @@ async def patch_profile(request: Request) -> dict[str, Any]:
         active_role = _roles(request).get(payload.get("roleId", profile["roleId"]))
         if active_role is None or skill_id not in active_role["skillIds"]:
             raise ApiError(400, "Навык отсутствует в каталоге роли.")
+        if "known" in claim:
+            if type(claim["known"]) is not bool or "rank" in claim:
+                raise ApiError(400, "Выберите «Знаю» или «Не знаю».")
+            rank = model.KNOWN_RANK if claim["known"] else None
         if rank is not None and (
             not isinstance(rank, int)
             or isinstance(rank, bool)
@@ -228,7 +236,7 @@ async def patch_profile(request: Request) -> dict[str, Any]:
         if rank is None:
             profile["claims"].pop(skill_id, None)
         else:
-            profile["claims"][skill_id] = rank
+            profile["claims"][skill_id] = rank if _settings(request).demo_fixtures else model.KNOWN_RANK
 
     for key in ("roleId", "region", "format"):
         if key in payload:
@@ -274,9 +282,13 @@ async def get_market(request: Request) -> dict[str, Any]:
         raise ApiError(400, "Проверьте условия поиска.")
     source = request.app.state.vacancy_source
     jobs = request.app.state.live_jobs.values()
-    if mode == "live" and source is not None and is_stale(source):
-        source = {**source, "stale": True}
-        jobs = ({**job, "status": "stale"} for job in jobs)
+    if mode == "live" and source is not None:
+        if is_stale(source):
+            source = {**source, "stale": True}
+        jobs = (
+            {**job, "status": "stale"} if job["status"] == "active" and job_is_stale(job) else job
+            for job in jobs
+        )
     return model.market(
         session, role_id, {"region": region, "format": work_format}, mode,
         live_source=source, live_jobs=jobs,
@@ -290,7 +302,7 @@ def _find_vacancy(request: Request, vacancy_id: str) -> dict[str, Any]:
     job = request.app.state.live_jobs.get(vacancy_id)
     if job is None:
         raise ApiError(404, "Вакансия не найдена.")
-    if is_stale(request.app.state.vacancy_source):
+    if job["status"] == "active" and job_is_stale(job):
         return {**job, "status": "stale"}
     return job
 
@@ -298,10 +310,39 @@ def _find_vacancy(request: Request, vacancy_id: str) -> dict[str, Any]:
 @router.get("/vacancies/{vacancy_id}")
 async def get_vacancy(request: Request, vacancy_id: str) -> dict[str, Any]:
     job = _find_vacancy(request, vacancy_id)
-    comparison = model.job_match(_session(request), job["requirements"], job["roleId"])
+    session = _session(request)
+    evidence = model.get_evidence(session, job["roleId"])
+    comparison = model.job_match(session, job["requirements"], job["roleId"], evidence)
+    coverage = model.live_skill_coverage(session["profile"], job, model.confirmed_topics(evidence)) if job["mode"] == "live" else None
     return {
-        **job, **comparison, **model.listed_skill_overlap(_session(request), job),
+        **{key: value for key, value in job.items() if key != "description"},
+        **({"hasDescription": True} if job.get("description") or job["id"].startswith("habr-") else {}),
+        **comparison, **model.listed_skill_overlap(session, job),
+        **({"skillCoverage": coverage} if coverage else {}),
         "explanation": model.explanation(job, comparison),
+    }
+
+
+@router.get("/vacancies/{vacancy_id}/description")
+async def get_vacancy_description(request: Request, vacancy_id: str) -> dict[str, Any]:
+    job = _find_vacancy(request, vacancy_id)
+    if job.get("description"):
+        return {
+            "text": job["description"], "skills": job.get("descriptionSkills", []),
+            "source": job["source"], "url": job["url"],
+        }
+    if not job["id"].startswith("habr-") or not job.get("url"):
+        raise ApiError(404, "Для этого источника полное описание доступно в оригинале.")
+    try:
+        body = await run_in_threadpool(fetch_description, job["url"])
+    except DescriptionUnavailable as error:
+        raise ApiError(503, "Описание недоступно. Попробуй ещё раз или открой оригинал.") from error
+    matcher = SkillMentions(item["name"] for item in _skills(request).values())
+    return {
+        "text": body,
+        "skills": matcher.find(body, job.get("listedSkills", [])),
+        "source": job["source"],
+        "url": job["url"],
     }
 
 
@@ -312,7 +353,10 @@ async def post_letter(request: Request, vacancy_id: str) -> dict[str, Any]:
     facts = payload.get("facts")
     if not isinstance(facts, list):
         raise ApiError(400, "Выберите факты для письма.")
-    return {"text": model.make_letter(job, _session(request), facts, _roles(request), _skills(request))}
+    return {"text": model.make_letter(
+        job, _session(request), facts, _roles(request), _skills(request),
+        binary_claims=not _settings(request).demo_fixtures,
+    )}
 
 
 @router.get("/vacancies/{vacancy_id}/requirements/{skill_id}/next-step")
@@ -355,15 +399,21 @@ async def get_next_step(request: Request, vacancy_id: str, skill_id: str) -> dic
 
 @router.get("/criteria/{role_id}")
 async def get_criteria(request: Request, role_id: str) -> list[dict[str, Any]]:
-    if catalog.get_role(role_id) is None:
+    role = catalog.get_role(role_id)
+    if role is None:
         raise ApiError(404, "Роль не найдена.")
-    return [
+    session = _session(request)
+    custom = [
         item
-        for item in _session(request)["materials"]
+        for item in session["materials"]
         if item["roleId"] == role_id
         and item["type"] == "criterion"
         and item["status"] == "published"
     ]
+    if _settings(request).demo_fixtures:
+        return custom
+    overrides = {item["level"]: item for item in custom}
+    return [overrides.get(item["level"], item) for item in calculated_criteria(session, role)]
 
 
 @router.post("/checks/{check_id}/attempts")
@@ -384,11 +434,7 @@ async def start_attempt(request: Request, check_id: str) -> dict[str, Any]:
         ),
         None,
     )
-    if existing is not None:
-        existing["returnTo"] = return_to
-        return model.public_attempt(session, existing)
-
-    bank = next(
+    bank = model.attempt_material(session, existing) if existing is not None else next(
         (
             item
             for item in session["materials"]
@@ -401,11 +447,20 @@ async def start_attempt(request: Request, check_id: str) -> dict[str, Any]:
     )
     if bank is None:
         raise ApiError(404, "Проверка для выбранной роли недоступна.")
+    if not _settings(request).demo_fixtures and bank["skillId"] not in profile["claims"]:
+        raise ApiError(409, "Отметьте «Знаю» у навыка, чтобы начать проверку.")
+    if existing is not None:
+        existing["returnTo"] = return_to
+        return model.public_attempt(session, existing)
 
+    return _new_attempt(session, bank, return_to)
+
+
+def _new_attempt(session: dict, bank: dict, return_to: str) -> dict:
     attempt = {
         "id": uuid.uuid4().hex,
-        "checkId": check_id,
-        "roleId": role_id,
+        "checkId": bank["id"],
+        "roleId": bank["roleId"],
         "revision": bank["version"],
         "answers": {},
         "result": None,
@@ -413,6 +468,71 @@ async def start_attempt(request: Request, check_id: str) -> dict[str, Any]:
     }
     session["attempts"].append(attempt)
     return model.public_attempt(session, attempt)
+
+
+def _in_progress_generated(session: dict, role_id: str, skill_id: str) -> dict | None:
+    for attempt in reversed(session["attempts"]):
+        if attempt["roleId"] == role_id and not attempt["result"]:
+            bank = model.attempt_material(session, attempt)
+            if bank and bank["status"] == "private" and bank["skillId"] == skill_id:
+                return model.public_attempt(session, attempt)
+    return None
+
+
+@router.post("/checks/ai-attempts", status_code=201)
+async def generate_ai_attempt(request: Request) -> dict[str, Any]:
+    if _settings(request).demo_fixtures:
+        raise ApiError(404, "Генерация проверок доступна в рабочем режиме.")
+    session = _session(request)
+    payload = await read_body(request)
+    skill_id = payload.get("skillId")
+    role_id = session["profile"]["roleId"]
+    role = _roles(request).get(role_id)
+    if role is None or not isinstance(skill_id, str) or skill_id not in role["skillIds"]:
+        raise ApiError(400, "Выбери навык из каталога текущей роли.")
+    if skill_id not in session["profile"]["claims"]:
+        raise ApiError(409, "Отметь «Знаю» у навыка, чтобы составить тест.")
+    if existing := _in_progress_generated(session, role_id, skill_id):
+        request.state.session_committed = True
+        return existing
+    skill = _skills(request)[skill_id]["name"]
+    try:
+        questions, sources = await run_in_threadpool(
+            quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill
+        )
+    except (RagUnavailable, LlmUnavailable):
+        raise ApiError(503, "База знаний или модель временно недоступны.") from None
+    except quiz.QuizDraftError:
+        raise ApiError(502, "Не удалось проверить варианты ответов. Попробуй составить тест ещё раз.") from None
+    if not questions:
+        raise ApiError(422, "Для этого навыка пока мало учебных материалов для трёх вопросов.")
+    return_to = payload.get("returnTo")
+    if not (isinstance(return_to, str) and _RETURN_TO.fullmatch(return_to)):
+        return_to = "#/skills"
+    material_id = f"practice-{uuid.uuid4().hex}"
+    bank = {
+        "id": material_id, "roleId": role_id, "skillId": skill_id, "type": "quiz",
+        "status": "private", "version": 1, "bankVersion": material_id,
+        "title": f"{skill} · проверка навыка",
+        "checkTopic": sources[0]["topic"], "topic": sources[0]["title"],
+        "source": sources[0]["version"], "sources": sources,
+        "limit": "Три вопроса оценивают знание выбранной темы.", "minutes": 3, "questions": questions,
+    }
+
+    def save_attempt(latest: dict) -> dict:
+        profile = latest["profile"]
+        if profile["roleId"] != role_id or skill_id not in profile["claims"]:
+            raise ApiError(409, "Роль или отметка навыка изменились. Вернись на карту.")
+        if pending := _in_progress_generated(latest, role_id, skill_id):
+            return pending
+        latest["materials"].append(bank)
+        return _new_attempt(latest, bank, return_to)
+
+    result = request.app.state.store.change(request.state.session_id, save_attempt)
+    if result is None:
+        raise ApiError(409, "Сессия изменилась. Открой карту навыков ещё раз.")
+    request.state.session_committed = True
+    return result
 
 
 @router.get("/attempts/{attempt_id}")
@@ -477,7 +597,7 @@ async def finish_attempt(request: Request, attempt_id: str) -> dict[str, Any]:
 
 @router.get("/editor/materials")
 async def editor_materials(request: Request) -> list[dict[str, Any]]:
-    return [_public_material(item) for item in _session(request)["materials"]]
+    return [_public_material(item) for item in _session(request)["materials"] if item["status"] != "private"]
 
 
 @router.post("/editor/quiz-drafts", status_code=201)
@@ -507,6 +627,7 @@ async def create_quiz_draft(request: Request) -> dict[str, Any]:
             raise ApiError(409, "Сессия изменилась. Откройте редакцию повторно.")
         if not _settings(request).demo_fixtures:
             model.remove_demo_data(latest)
+            model.normalize_binary_claims(latest)
         model.add_learning_checks(latest)
         request.state.session_state = session = latest
     material_id = f"rag-{uuid.uuid4().hex}"
@@ -627,6 +748,21 @@ async def ask(request: Request) -> dict[str, Any]:
         raise ApiError(400, "Введи вопрос до 600 символов.")
     service = request.app.state.rag
     try:
+        if not _settings(request).demo_fixtures:
+            normalized = knowledge_market.key(question)
+            kind = knowledge_market.intent(normalized)
+            if kind == "quiz":
+                return await _answer_quiz_question(request, normalized)
+            if kind in {"vacancies", "skills"}:
+                jobs = [
+                    job for job in request.app.state.live_jobs.values()
+                    if job["status"] == "active" and not job_is_stale(job)
+                ]
+                if kind == "vacancies":
+                    return knowledge_market.recommendations(_session(request), jobs)
+                return knowledge_market.role_skills(
+                    normalized, _session(request), jobs, request.app.state.vacancy_source
+                )
         return await run_in_threadpool(service.answer, question.strip())
     except RagUnavailable:
         logger.warning("ask: корпус базы знаний недоступен")
@@ -634,6 +770,30 @@ async def ask(request: Request) -> dict[str, Any]:
     except LlmUnavailable as error:
         logger.warning("ask: модель недоступна (%s)", error)
         raise ApiError(503, "Модель временно недоступна. Попробуйте ещё раз.") from None
+    except quiz.QuizDraftError:
+        raise ApiError(502, "Модель не собрала корректные вопросы. Попробуй ещё раз.") from None
+
+
+async def _answer_quiz_question(request: Request, question: str) -> dict:
+    skills, roles = _skills(request), _roles(request)
+    identifier = knowledge_market.skill_for(question, skills)
+    if not identifier:
+        return knowledge_market.answer("Укажи навык из каталога. Например: «Составь вопросы для проверки навыка Python».")
+    available = [role for role in roles.values() if identifier in role["skillIds"]]
+    role_id = knowledge_market.role_for(question, _session(request)["profile"]["roleId"])
+    role = next((item for item in available if item["id"] == role_id), None)
+    role = role or next(iter(available), None)
+    skill = skills[identifier]["name"]
+    questions, sources = await run_in_threadpool(
+        quiz.generate, request.app.state.rag, role["name"] if role else "IT", identifier, skill
+    )
+    if not questions:
+        return knowledge_market.answer(f"В базе пока недостаточно материала, чтобы составить три вопроса по навыку «{skill}».")
+    text = "\n".join(f"{index}. {item['text']}" for index, item in enumerate(questions, 1))
+    target = f"{role['id']}/{identifier}" if role and _settings(request).editor_available else None
+    return knowledge_market.answer(
+        f"Вопросы для самопроверки · {skill}\n\n{text}", sources, editorTarget=target
+    )
 
 
 async def ask_get() -> None:

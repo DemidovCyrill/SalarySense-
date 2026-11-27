@@ -3,17 +3,17 @@ import { badge, button, date, empty, escape as e, heading, icon, materialStatus,
 const categories = { criterion:'Критерий', quiz:'Банк вопросов' };
 const materialTitle = item => item.level ?? item.title ?? item.topic;
 
-function quizDraftForm(data, roleFilter) {
+function quizDraftForm(data, roleFilter, target) {
   if (data.knowledgeMode !== 'rag') return '';
   const groups = data.roles.filter(role => roleFilter === 'all' || role.id === roleFilter).map(role => {
     const eligible = role.skillIds;
-    return eligible.length ? `<optgroup label="${e(role.name)}">${eligible.map(id => option(`${role.id}/${id}`,'',data.skills[id].name)).join('')}</optgroup>` : '';
+    return eligible.length ? `<optgroup label="${e(role.name)}">${eligible.map(id => option(`${role.id}/${id}`,target,data.skills[id].name)).join('')}</optgroup>` : '';
   }).join('');
   if (!groups) return '';
-  return `<details class="source-details editor-quiz-draft">
+  return `<details class="source-details editor-quiz-draft"${target ? ' open' : ''}>
     <summary>Составить тест из базы знаний</summary>
     <form id="quiz-draft-form" class="editor-draft-form">
-      <label class="form-field"><span>Роль и навык</span>${selectControl('name="target" required',option('','','Выбрать навык') + groups)}</label>
+      <label class="form-field"><span>Роль и навык</span>${selectControl('name="target" required',option('',target,'Выбрать навык') + groups)}</label>
       <button type="submit" class="button secondary">Составить черновик</button>
     </form>
   </details>`;
@@ -33,7 +33,7 @@ export function editorPage(state) {
         <div class="form-field"><label for="editor-role">Роль</label>${selectControl('id="editor-role" data-material-filter="role"',option('all',materialView.role,'Все роли') + data.roles.map(role => option(role.id,materialView.role,role.name)).join(''))}</div>
         <div class="form-field"><label for="editor-type">Тип материала</label>${selectControl('id="editor-type" data-material-filter="type"',option('all',materialView.type,'Все материалы') + Object.entries(categories).map(([id,name]) => option(id,materialView.type,name)).join(''))}</div>
       </div>
-      ${quizDraftForm(data,materialView.role)}
+      ${quizDraftForm(data,materialView.role,state.draftTarget)}
       ${visible.length ? `<div class="editor-columns" aria-hidden="true"><span>Материал</span><span>Тип</span><span>Версия</span><span>Статус</span><span></span></div>
       <ul class="editor-registry">${visible.map(item => {
         const role = data.roles.find(role => role.id === item.roleId);
