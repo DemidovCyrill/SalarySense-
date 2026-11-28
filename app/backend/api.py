@@ -781,7 +781,7 @@ async def ask(request: Request) -> dict[str, Any]:
                         normalized, _session(request), jobs, request.app.state.vacancy_source,
                         learning=kind == "learning",
                     )
-                return await run_in_threadpool(service.answer_from_data, question, result)
+                return await run_in_threadpool(service.answer_from_data, question, result, intent=kind)
         return await run_in_threadpool(service.answer, question)
     except LlmUnavailable as error:
         logger.warning("ask: модель недоступна (%s)", error)
@@ -809,7 +809,10 @@ async def _answer_quiz_question(request: Request, question: str, normalized: str
         questions = []
     if not questions:
         return await run_in_threadpool(service.answer, question)
-    text = "\n".join(f"{index}. {item['text']}" for index, item in enumerate(questions, 1))
+    text = "\n".join(
+        f"{index}. {item['text']} [{item['sourceId']}]"
+        for index, item in enumerate(questions, 1)
+    )
     return knowledge_market.answer(
         f"Вопросы для самопроверки · {skill}\n\n{text}", sources, skillId=identifier, answerMode="rag"
     )

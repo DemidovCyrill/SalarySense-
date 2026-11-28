@@ -6,6 +6,15 @@ const origins = {
   model:'Ответ модели без базы знаний',
   data:'Расчёт по данным приложения',
 };
+const sourceCode = /^[DWM]\d+$/;
+
+function citedText(text, sources) {
+  const allowed = new Set((sources ?? []).map(source => source.id));
+  return text.replace(/ ?\[((?:[DWM]\d+[\s,;]*)+)\]/g, (mark, ids) => {
+    const confirmed = ids.match(/[DWM]\d+/g).filter(id => allowed.has(id));
+    return confirmed.length ? `${mark.startsWith(' ') ? ' ' : ''}[${confirmed.join(', ')}]` : '';
+  });
+}
 
 function answerSources(sources) {
   if (!sources?.length) return '';
@@ -13,7 +22,7 @@ function answerSources(sources) {
     <summary>Источники · ${sources.length}</summary>
     <ol>${sources.map(source => {
       const url = safeUrl(source.url);
-      const title = e(source.title);
+      const title = e(sourceCode.test(source.id) ? `${source.id} · ${source.title}` : source.title);
       const origin = [source.doc,source.section].filter(Boolean).map(e).join(' · ');
       return `<li>${url ? `<a class="text-link" href="${e(url)}" target="_blank" rel="noopener noreferrer">${title}</a>` : `<strong>${title}</strong>`}
         ${origin ? `<p class="muted">${origin}</p>` : ''}
@@ -31,7 +40,7 @@ function renderAnswer({ answer, waiting, error }, demo) {
   return `<section class="knowledge-answer" aria-labelledby="knowledge-answer-title">
     <div class="knowledge-answer-heading"><h2 id="knowledge-answer-title">Ответ</h2>
       ${demo ? '<span class="muted">Демо</span>' : `<span class="muted">${e(origins[answerMode])}</span>`}</div>
-    <p class="knowledge-answer-text" role="status">${e(text.replace(/ ?\[(?:[DWM]\d+[\s,;]*)+\]/g,''))}</p>
+    <p class="knowledge-answer-text" role="status">${e(citedText(text, sources))}</p>
     ${vacancies?.length ? `<ul class="row-list">${vacancies.map(job => `<li class="list-row">
       <div><strong>${link(job.title,`#/vacancies/${encodeURIComponent(job.id)}`,'quiet')}</strong>
       <p>${e(job.company)} · ${job.confirmed} из ${job.total} · ${e(job.skills.join(', '))}</p></div>

@@ -25,11 +25,11 @@ QUESTIONS_PATH = ROOT / "benchmark" / "questions.json"
 
 def test_corpus_has_distinct_documents_with_traceable_sources() -> None:
     corpus = load_corpus(CORPUS_PATH)
-    assert len(corpus.documents) == 49
+    assert len(corpus.documents) == 51
     assert [document.id for document in corpus.documents] == [
-        f"D{index:02d}" for index in range(1, 50)
+        f"D{index:02d}" for index in range(1, 52)
     ]
-    assert len({document.title for document in corpus.documents}) == 49
+    assert len({document.title for document in corpus.documents}) == 51
     for document in corpus.documents:
         words = len(document.text.split())
         assert 35 <= words <= 120, (document.id, words)
@@ -161,7 +161,7 @@ def test_retrieval_only_run_uses_real_corpus(tmp_path: Path) -> None:
     assert metrics["retrieval"]["recall_at_secondary"] == pytest.approx(23 / 30)
     assert metrics["retrieval"]["mrr_at_k"] == pytest.approx(1.0)
     assert metrics["answers"]["accuracy"] is None
-    assert result["corpus"]["documents"] == 49
+    assert result["corpus"]["documents"] == 51
 
 
 def test_cli_writes_result_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -50,14 +50,16 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     }
     feed._save_snapshot(settings.vacancy_snapshot_path, source, jobs)
     fake = FakeClient([
-        "Начни с наиболее частых навыков. [M01]",
-        "Сначала пройди проверку навыка. [M01]",
-        "Выбери знакомый навык для проверки. [M01]",
-        "Сравни вакансии по подтверждённым навыкам. [M01]",
-        "Подходит на 999%. [M01]",
-        "Начни с навыков, которые чаще всего встречаются. [M01]",
-        "Начни с тест-дизайна. [M01]",
-        "Сначала выбери роль. [M01]",
+        "Начни с наиболее частых навыков.",
+        "Начни с наиболее частых навыков. [D51]",
+        "Сначала пройди проверку навыка. [D50]",
+        "Выбери знакомый навык для проверки. [D50]",
+        "Сравни вакансии по подтверждённым навыкам. [D50]",
+        "Подходит на 999%. [D50]",
+        "Пожалуйста, выбери свою роль, чтобы я мог подобрать вакансии под тебя. [D50]",
+        "Начни с навыков, которые чаще всего встречаются. [D51]",
+        "Начни с тест-дизайна. [D51]",
+        "Сначала выбери роль. [D51]",
     ])
     client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
     init = client.get("/api/v1/bootstrap").json()
@@ -74,8 +76,10 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     demand = client.post("/ask", json={"question": "Какие навыки нужны на мидл backend?"}).json()
     assert "Middle" in demand["answer"] and "SQL — 2 из 3" in demand["answer"]
     assert demand["answerMode"] == "rag" and "Начни с" in demand["answer"]
+    assert "[D51]" in demand["answer"] and "[M01]" in demand["answer"]
     assert demand["sources"][1]["version"] == "levels-v1"
-    assert "SQL — 2 из 3" in fake.calls[0][-1]["content"]
+    assert "SQL — 2 из 3" in fake.calls[0][1]["content"]
+    assert "пропущена ссылка" in fake.calls[1][-1]["content"]
     query = {"question": "Подбери вакансии под меня"}
     assert "хотя бы одну проверку" in client.post("/ask", json=query).json()["answer"]
 
@@ -98,11 +102,18 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     result = client.post("/ask", json=query).json()
     assert [item["percent"] for item in result["vacancies"]] == [100, 33]
     assert result["answerMode"] == "rag"
+    assert "[D50]" in result["answer"] and "[M01]" in result["answer"]
     assert result["sources"][1]["url"] == jobs["habr-1"]["url"]
-    assert "Middle Backend 1" not in fake.calls[3][-1]["content"]
+    assert result["sources"][-1]["id"] == "D50"
+    prompt = fake.calls[-1][1]["content"]
+    assert "Роль уже выбрана" in prompt and "[D50]" in prompt
+    assert "Middle Backend 1" not in prompt
     broken = client.post("/ask", json=query).json()
     assert broken["answerMode"] == "data" and "999" not in broken["answer"]
     assert broken["vacancies"] == result["vacancies"]
+    contradictory = client.post("/ask", json=query).json()
+    assert contradictory["answerMode"] == "data" and "выбери" not in contradictory["answer"].lower()
+    assert "[D50]" in contradictory["answer"] and contradictory["vacancies"] == result["vacancies"]
     detail = client.get("/api/v1/vacancies/habr-2").json()["skillCoverage"]
     assert detail["confirmed"] == ["SQL"] and detail["known"] == ["Git"] and detail["unknown"] == ["Python"]
     assert (detail["profile"], detail["verified"], detail["total"]) == (67, 33, 3)
@@ -120,7 +131,7 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     assert advice["answerMode"] == "rag" and "Backend" in advice["answer"]
     assert "Python — 2 из 3" in advice["answer"]
     assert all(text not in advice["answer"] for text in ("SQL", "Git", "QA"))
-    assert "Python — 2 из 3" in fake.calls[5][-1]["content"]
+    assert "Python — 2 из 3" in fake.calls[-1][-1]["content"]
     explicit = client.post(
         "/ask", json={"question": "Какие навыки полезно изучить на Middle QA?"}
     ).json()
@@ -129,7 +140,7 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     with TestClient(client.app) as unselected:
         advice = unselected.post("/ask", json=study).json()
         assert "Выбери" in advice["answer"] or "Укажи роль" in advice["answer"]
-        assert len(advice["sources"]) == 1
+        assert [source["id"] for source in advice["sources"]] == ["M01", "D51"]
 
 
 def test_chat_generates_python_questions_from_document_without_keys(settings):
@@ -150,6 +161,7 @@ def test_chat_generates_python_questions_from_document_without_keys(settings):
         "/ask", json={"question": "Составь вопросы для проверки навыка Python?"}
     ).json()
     assert all(item["text"] in result["answer"] for item in rows)
+    assert result["answer"].count("[D40]") == 3
     assert result["sources"][0]["id"] == "D40"
     assert result["sources"][0]["url"].startswith("https://docs.python.org/")
     assert result["skillId"] == "python"
