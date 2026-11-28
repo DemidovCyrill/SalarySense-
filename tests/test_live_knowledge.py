@@ -125,14 +125,18 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
     ]
     raw = json.dumps(generated)
     new_questions = [
-        "В какой момент закрывается файл после выхода из with?",
-        "Что произойдёт, если исключение обработано в except?",
-        "Зачем нужен raise без аргументов внутри except?",
+        "Что создаёт выражение {} в Python?",
+        "Как получить только общие элементы двух множеств?",
+        "Почему преобразование списка в set уменьшило число элементов?",
     ]
+    repeated = json.dumps([{**item, "sourceId": "D48"} for item in generated])
     replacement = json.dumps([
-        {**item, "text": text} for item, text in zip(generated, new_questions, strict=True)
+        {**item, "text": text, "sourceId": "D48", "area": "Множества"}
+        for item, text in zip(generated, new_questions, strict=True)
     ])
-    fake = FakeClient([raw, "[0, -1, 2]", raw, "[0, 1, 2]", raw, raw, raw, replacement, "[0, 1, 2]"])
+    fake = FakeClient([
+        raw, "[0, -1, 2]", raw, "[0, 1, 2]", repeated, repeated, repeated, replacement, "[0, 1, 2]"
+    ])
     app = create_app(settings, rag=RagService(settings, client=fake))
     client = TestClient(app)
     route = "/api/v1/checks/ai-attempts"
@@ -156,7 +160,9 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
     path = f"/api/v1/attempts/{attempt['id']}"
     assert TestClient(app).get(path).status_code == 404
     for i, item in enumerate(generated):
-        assert client.put(f"{path}/answers/{i}", json={"option": item["answer"]}).is_success
+        correct_option = item["options"][item["answer"]]
+        index = attempt["questions"][i]["options"].index(correct_option)
+        assert client.put(f"{path}/answers/{i}", json={"option": index}).is_success
     done = client.post(path + "/finish").json()
     assert done["result"]["correct"] == 3
     assert done["profile"]["evidence"][0]["skillId"] == "python"
@@ -165,4 +171,6 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
     restarted = client.post(route, json=payload).json()
     assert restarted["id"] != attempt["id"]
     assert [item["text"] for item in restarted["questions"]] == new_questions
+    assert restarted["sources"][0]["id"] == "D48"
+    assert "Сравнить два похожих способа" in fake.calls[-2][1]["content"]
     assert generated[0]["text"] in fake.calls[-2][1]["content"]

@@ -174,7 +174,7 @@ def _salary(entry: dict) -> dict | None:
     low, high = _amount(entry.get("salary_min")), _amount(entry.get("salary_max"))
     if (not low and not high) or (low and high and low > high):
         return None
-    currency = _text(entry.get("currency"), 20).casefold()
+    currency = _text(entry.get("currency"), 20).strip('«»"').strip().casefold()
     if currency in {"rub", "rur", "руб", "руб.", "российский рубль"}:
         currency = "RUB"
     elif not re.fullmatch("[a-z]{3}", currency):

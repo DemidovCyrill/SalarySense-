@@ -22,7 +22,7 @@ VACANCY = {
     "vac_url": "http://trudvsem.ru/vacancy/card/employer/test-id?tracking=example",
     "salary_min": "150000",
     "salary_max": "200000",
-    "currency": "руб.",
+    "currency": "«руб.»",
     "contact_person": "Личное имя",
 }
 
@@ -124,6 +124,8 @@ def test_imported_snapshot_is_separate_and_has_no_inferred_terms(settings, tmp_p
     assert live["source"]["url"] == "https://trudvsem.ru/"
     assert live["salary"]["incompatible"] == 1
     assert live["salary"]["median"] is None
+    assert live["salary"]["published"]["currency"] == "RUB"
+    assert live["salary"]["published"]["median"] == 175_000
     assert client.get(f"{live_url}&region=Казань").json()["status"] == "empty"
     job = live["jobs"][0]
     assert job["match"]["profile"] is None and job["match"]["verified"] is None
