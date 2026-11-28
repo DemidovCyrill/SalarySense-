@@ -761,52 +761,56 @@ async def ask(request: Request) -> dict[str, Any]:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 600:
         raise ApiError(400, "Введи вопрос до 600 символов.")
+    question = question.strip()
     service = request.app.state.rag
     try:
         if not _settings(request).demo_fixtures:
             normalized = knowledge_market.key(question)
             kind = knowledge_market.intent(normalized)
             if kind == "quiz":
-                return await _answer_quiz_question(request, normalized)
+                return await _answer_quiz_question(request, question, normalized)
             if kind in {"vacancies", "skills"}:
                 jobs = [
                     job for job in request.app.state.live_jobs.values()
                     if job["status"] == "active" and not job_is_stale(job)
                 ]
                 if kind == "vacancies":
-                    return knowledge_market.recommendations(_session(request), jobs)
-                return knowledge_market.role_skills(
-                    normalized, _session(request), jobs, request.app.state.vacancy_source
-                )
-        return await run_in_threadpool(service.answer, question.strip())
-    except RagUnavailable:
-        logger.warning("ask: корпус базы знаний недоступен")
-        raise ApiError(503, "База знаний недоступна. Попробуйте ещё раз.") from None
+                    result = knowledge_market.recommendations(_session(request), jobs)
+                else:
+                    result = knowledge_market.role_skills(
+                        normalized, _session(request), jobs, request.app.state.vacancy_source
+                    )
+                return await run_in_threadpool(service.answer_from_data, question, result)
+        return await run_in_threadpool(service.answer, question)
     except LlmUnavailable as error:
         logger.warning("ask: модель недоступна (%s)", error)
         raise ApiError(503, "Модель временно недоступна. Попробуйте ещё раз.") from None
-    except quiz.QuizDraftError:
-        raise ApiError(502, "Модель не собрала корректные вопросы. Попробуй ещё раз.") from None
 
 
-async def _answer_quiz_question(request: Request, question: str) -> dict:
+async def _answer_quiz_question(request: Request, question: str, normalized: str) -> dict:
+    service = request.app.state.rag
     skills, roles = _skills(request), _roles(request)
-    identifier = knowledge_market.skill_for(question, skills)
+    identifier = knowledge_market.skill_for(normalized, skills)
     if not identifier:
-        return knowledge_market.answer("Укажи навык из каталога. Например: «Составь вопросы для проверки навыка Python».")
+        return await run_in_threadpool(service.answer, question)
     available = [role for role in roles.values() if identifier in role["skillIds"]]
-    role_id = knowledge_market.role_for(question, _session(request)["profile"]["roleId"])
+    role_id = knowledge_market.role_for(normalized, _session(request)["profile"]["roleId"])
     role = next((item for item in available if item["id"] == role_id), None)
     role = role or next(iter(available), None)
     skill = skills[identifier]["name"]
-    questions, sources = await run_in_threadpool(
-        quiz.generate, request.app.state.rag, role["name"] if role else "IT", identifier, skill
-    )
+    try:
+        questions, sources = await run_in_threadpool(
+            quiz.generate, service, role["name"] if role else "IT", identifier, skill
+        )
+    except RagUnavailable:
+        return await run_in_threadpool(service.general_answer, question)
+    except quiz.QuizDraftError:
+        questions = []
     if not questions:
-        return knowledge_market.answer(f"В базе пока недостаточно материала, чтобы составить три вопроса по навыку «{skill}».")
+        return await run_in_threadpool(service.answer, question)
     text = "\n".join(f"{index}. {item['text']}" for index, item in enumerate(questions, 1))
     return knowledge_market.answer(
-        f"Вопросы для самопроверки · {skill}\n\n{text}", sources, skillId=identifier
+        f"Вопросы для самопроверки · {skill}\n\n{text}", sources, skillId=identifier, answerMode="rag"
     )
 
 

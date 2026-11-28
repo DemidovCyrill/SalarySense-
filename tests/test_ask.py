@@ -44,10 +44,8 @@ def test_grounded_answer_returns_cited_sources(
 
 def test_refusal_has_no_sources(settings: Settings, vector_corpus_path: Path) -> None:
     service, _ = make_service(settings, vector_corpus_path, [REFUSAL])
-    assert service.answer("Что подтверждает короткая проверка?") == {
-        "answer": REFUSAL,
-        "sources": [],
-    }
+    trace = service.answer_with_trace("Что подтверждает короткая проверка?")
+    assert trace.refused and trace.text == REFUSAL and not trace.sources
 
 
 def test_missing_citation_is_retried_once(settings: Settings, vector_corpus_path: Path) -> None:
@@ -64,10 +62,8 @@ def test_ungrounded_answer_becomes_refusal(settings: Settings, vector_corpus_pat
     service, fake = make_service(
         settings, vector_corpus_path, ["Просто ответ.", "И снова без ссылок."]
     )
-    assert service.answer("Что подтверждает короткая проверка?") == {
-        "answer": REFUSAL,
-        "sources": [],
-    }
+    trace = service.answer_with_trace("Что подтверждает короткая проверка?")
+    assert trace.refused and trace.text == REFUSAL and not trace.sources
     assert len(fake.calls) == 2
 
 
@@ -80,7 +76,7 @@ def test_unknown_citation_is_not_a_source(settings: Settings, vector_corpus_path
 def test_low_score_threshold_skips_model(settings: Settings, vector_corpus_path: Path) -> None:
     strict = dataclasses.replace(settings, rag_min_score=1000)
     service, fake = make_service(strict, vector_corpus_path, ["Не должен вызываться."])
-    assert service.answer("Что подтверждает короткая проверка?")["sources"] == []
+    assert service.answer_with_trace("Что подтверждает короткая проверка?").sources == []
     assert fake.calls == []
 
 
@@ -122,15 +118,25 @@ def test_ask_endpoint_contract(settings: Settings, vector_corpus_path: Path) -> 
         assert "set-cookie" not in response.headers
         payload = response.json()
         assert payload["sources"][0]["id"] == "D01"
-        assert set(payload) == {"answer", "sources"}
+        assert set(payload) == {"answer", "sources", "answerMode"}
+        assert payload["answerMode"] == "rag"
         assert client.post("/ask", json={"question": " "}).status_code == 400
         assert client.post("/ask", json={"question": "а" * 601}).status_code == 400
         assert client.get("/ask").status_code == 405
-        refusal_app, _ = ask_app(settings, vector_corpus_path, [REFUSAL])
-    with TestClient(refusal_app) as client:
-        response = client.post("/ask", json={"question": "Сколько лун у Юпитера?"})
+        fallback_app, fake = ask_app(settings, vector_corpus_path, [REFUSAL, "Общий ответ модели."])
+    with TestClient(fallback_app) as client:
+        question = "Что подтверждает короткая проверка на Марсе?"
+        response = client.post("/ask", json={"question": question})
         assert response.status_code == 200
-        assert response.json() == {"answer": REFUSAL, "sources": []}
+        assert response.json() == {"answer": "Общий ответ модели.", "sources": [], "answerMode": "model"}
+        assert len(fake.calls) == 2
+        assert fake.calls[-1][-1]["content"] == question
+
+    no_hits_app, fake = ask_app(settings, vector_corpus_path, ["Общий ответ без поиска."])
+    with TestClient(no_hits_app) as client:
+        response = client.post("/ask", json={"question": "Сколько лун у Юпитера?"})
+        assert response.json()["answerMode"] == "model"
+        assert len(fake.calls) == 1
 
 
 def test_ask_without_key_returns_503(settings: Settings, vector_corpus_path: Path) -> None:
@@ -262,12 +268,13 @@ def test_ask_model_failure_returns_503(settings: Settings, vector_corpus_path: P
         assert response.json()["message"] == "Модель временно недоступна. Попробуйте ещё раз."
 
 
-def test_corpus_file_is_required(settings: Settings, tmp_path: Path) -> None:
-    rag = RagService(settings, corpus_path=tmp_path / "missing.json", client=FakeClient([REFUSAL]))
+def test_missing_corpus_allows_general_answer(settings: Settings, tmp_path: Path) -> None:
+    rag = RagService(settings, corpus_path=tmp_path / "missing.json", client=FakeClient(["Общий ответ."]))
     app = create_app(settings, rag=rag)
     with TestClient(app) as client:
         response = client.post("/ask", json={"question": "Что подтверждает проверка?"})
-        assert response.status_code == 503
+        assert response.status_code == 200
+        assert response.json() == {"answer": "Общий ответ.", "sources": [], "answerMode": "model"}
 
 
 def test_grounded_answer_meta(settings: Settings, vector_corpus_path: Path) -> None:

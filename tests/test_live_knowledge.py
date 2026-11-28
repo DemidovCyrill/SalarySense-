@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.backend import catalog
 from app.backend import vacancy_feed as feed
-from app.backend.rag.answer import RagService
+from app.backend.rag.answer import REFUSAL, RagService
 from app.backend.server import create_app
 from tests.support import FakeClient
 
@@ -41,7 +41,14 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
             "url": f"https://career.habr.com/vacancies/{number}",
         }
     feed._save_snapshot(settings.vacancy_snapshot_path, source, jobs)
-    client = TestClient(create_app(settings))
+    fake = FakeClient([
+        "Начни с наиболее частых навыков. [M01]",
+        "Сначала пройди проверку навыка. [M01]",
+        "Выбери знакомый навык для проверки. [M01]",
+        "Сравни вакансии по подтверждённым навыкам. [M01]",
+        "Подходит на 999%. [M01]",
+    ])
+    client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
     init = client.get("/api/v1/bootstrap").json()
     assert init["claimScale"] == "binary"
     for role in init["roles"]:
@@ -55,7 +62,9 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
 
     demand = client.post("/ask", json={"question": "Какие навыки нужны на мидл backend?"}).json()
     assert "Middle" in demand["answer"] and "SQL — 2 из 3" in demand["answer"]
-    assert demand["sources"][0]["version"] == "levels-v1"
+    assert demand["answerMode"] == "rag" and "Начни с" in demand["answer"]
+    assert demand["sources"][1]["version"] == "levels-v1"
+    assert "SQL — 2 из 3" in fake.calls[0][-1]["content"]
     query = {"question": "Подбери вакансии под меня"}
     assert "хотя бы одну проверку" in client.post("/ask", json=query).json()["answer"]
 
@@ -77,7 +86,12 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     assert client.post(start, json={}).json()["id"] != attempt["id"]
     result = client.post("/ask", json=query).json()
     assert [item["percent"] for item in result["vacancies"]] == [100, 33]
-    assert result["sources"][0]["url"] == jobs["habr-1"]["url"]
+    assert result["answerMode"] == "rag"
+    assert result["sources"][1]["url"] == jobs["habr-1"]["url"]
+    assert "Middle Backend 1" not in fake.calls[3][-1]["content"]
+    broken = client.post("/ask", json=query).json()
+    assert broken["answerMode"] == "data" and "999" not in broken["answer"]
+    assert broken["vacancies"] == result["vacancies"]
     detail = client.get("/api/v1/vacancies/habr-2").json()["skillCoverage"]
     assert detail["confirmed"] == ["SQL"] and detail["known"] == ["Git"] and detail["unknown"] == ["Python"]
     assert (detail["profile"], detail["verified"], detail["total"]) == (67, 33, 3)
@@ -104,7 +118,7 @@ def test_chat_generates_python_questions_from_document_without_keys(settings):
         }
         for i in range(3)
     ]
-    fake = FakeClient([json.dumps(rows)])
+    fake = FakeClient([json.dumps(rows), REFUSAL, "Почему блестит снег?"])
     client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
     result = client.post(
         "/ask", json={"question": "Составь вопросы для проверки навыка Python?"}
@@ -113,7 +127,10 @@ def test_chat_generates_python_questions_from_document_without_keys(settings):
     assert result["sources"][0]["id"] == "D40"
     assert result["sources"][0]["url"].startswith("https://docs.python.org/")
     assert result["skillId"] == "python"
+    assert result["answerMode"] == "rag"
     assert "options" not in result and "questions" not in result
+    fallback = client.post("/ask", json={"question": "Придумай вопросы про снег."}).json()
+    assert fallback == {"answer": "Почему блестит снег?", "sources": [], "answerMode": "model"}
 
 
 def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
