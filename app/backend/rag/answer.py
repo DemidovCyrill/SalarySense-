@@ -17,12 +17,15 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from .bm25 import BM25Index, Hit
+from .bm25 import BM25Index, Document, Hit
 from .corpus import Corpus, CorpusError, load_corpus
+from .live_sources import market_documents, practice_documents
 from .llm import LlmReply, LlmUnavailable, OpenRouterClient
 
 logger = logging.getLogger(__name__)
@@ -145,12 +148,17 @@ class RagService:
         *,
         corpus_path: Path | None = None,
         client: OpenRouterClient | None = None,
+        live_jobs: list[dict] | None = None,
+        snapshot_version: str | None = None,
     ) -> None:
         self.settings = settings
         self.corpus_path = Path(corpus_path or settings.data_dir / "corpus.json")
         self._client = client
         self._corpus: Corpus | None = None
         self._index: BM25Index | None = None
+        self._live_jobs = live_jobs
+        self._snapshot_version = snapshot_version
+        self._live_index: tuple[date, BM25Index] | None = None
         self._lock = threading.Lock()
 
     @property
@@ -203,10 +211,32 @@ class RagService:
         """Найденные фрагменты без обращения к модели."""
         return self.index.search(question, k or self.settings.rag_top_k)
 
-    def answer(self, question: str) -> dict[str, Any]:
+    @cached_property
+    def public_practice(self) -> tuple[Document, ...]:
+        return practice_documents(self.corpus) if self._live_jobs is not None else ()
+
+    def retrieve_live(self, question: str, kind: str | None = None, subject: str | None = None) -> list[Hit]:
+        index = self.index
+        if self._live_jobs is not None:
+            today = datetime.now(UTC).date()
+            with self._lock:
+                if self._live_index is None or self._live_index[0] != today:
+                    supplemental = market_documents(self._live_jobs, self._snapshot_version)
+                    self._live_index = today, BM25Index([*index.documents, *supplemental, *self.public_practice])
+                _, index = self._live_index
+        limit = self.settings.rag_top_k
+        if kind is None:
+            return index.search(question, limit)
+        return [
+            hit for hit in index.search(question, index.count)
+            if hit.document.source.get("kind") == kind
+            and (subject is None or hit.document.source.get("subject") == subject)
+        ][:limit]
+
+    def answer(self, question: str, *, kind: str | None = None, subject: str | None = None) -> dict[str, Any]:
         """Ответ чата с происхождением и явным переходом к общей модели."""
         try:
-            trace = self.answer_with_trace(question)
+            trace = self._answer_from_hits(question, self.retrieve_live(question, kind, subject))
         except RagUnavailable:
             logger.warning("ask: корпус недоступен, запрашивается общий ответ")
         else:
@@ -311,16 +341,28 @@ class RagService:
             return RagAnswer(text=REFUSAL, sources=[], hits=hits, refused=True)
 
         client = self.client()
-        messages = build_messages(question, hits, self.settings.rag_context_chars)
-        reply: LlmReply = client.complete(messages)
+        def messages(strict: bool = False) -> list[dict[str, str]]:
+            result = build_messages(question, hits, self.settings.rag_context_chars, strict)
+            if any(hit.document.source.get("kind") for hit in hits):
+                result[0]["content"] += (
+                    "\nЦитируй точные ID из фрагментов, включая буквенный префикс и дефисы. "
+                    "Для конкретной вакансии сверяй должность, работодателя, регион и навыки с фрагментом. "
+                    "Рыночные данные отражают локальную выборку. В открытых заданиях нет ключей оценочных тестов."
+                )
+                if strict:
+                    result[-1]["content"] = (
+                        "Добавь ссылку в квадратных скобках с точным ID использованного фрагмента. "
+                        f"Если ответа нет в переданном материале, ответь ровно: «{REFUSAL}»"
+                    )
+            return result
+
+        reply: LlmReply = client.complete(messages())
         allowed = {hit.id for hit in hits}
         citations = cited_ids(reply.text, allowed)
         if not citations:
             if _is_refusal(reply.text):
                 return self._refusal(hits, reply)
-            reply = client.complete(
-                build_messages(question, hits, self.settings.rag_context_chars, strict=True)
-            )
+            reply = client.complete(messages(strict=True))
             citations = cited_ids(reply.text, allowed)
             if not citations:
                 return self._refusal(hits, reply)
@@ -331,7 +373,7 @@ class RagService:
                 "id": document.id,
                 "title": document.title,
                 "fragment": document.text,
-                "version": self.corpus.version,
+                "version": document.source.get("version", self.corpus.version),
                 **{key: document.source[key] for key in ("doc", "section", "url")
                    if document.source.get(key)},
             }

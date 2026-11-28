@@ -50,7 +50,6 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     app.state.settings = settings
     app.state.store = SessionStore(settings.database_path)
     app.state.sessions = SessionService(settings, app.state.store)
-    app.state.rag = rag or RagService(settings)
     app.state.vacancy_source, app.state.live_jobs = load_snapshot(settings.vacancy_snapshot_path)
     source = app.state.vacancy_source
     live_jobs = app.state.live_jobs
@@ -58,6 +57,11 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
         if job["status"] == "active" and (is_stale(source) or job_is_stale(job)):
             job["status"] = "stale"
     app.state.market_skills = MarketSkills(list(live_jobs.values()))
+    app.state.rag = rag or RagService(
+        settings,
+        live_jobs=None if settings.demo_fixtures else list(live_jobs.values()),
+        snapshot_version=source["version"] if source else None,
+    )
 
     app.include_router(api.router, prefix="/api/v1")
     app.add_api_route("/ask", api.ask, methods=["POST"], name="ask")

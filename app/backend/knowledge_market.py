@@ -59,19 +59,34 @@ def skill_for(question: str, skills: dict[str, dict]) -> str | None:
 
 
 def intent(question: str) -> str | None:
+    if _contains(question, "esco"):
+        return "esco"
     if re.search(
         r"\b(?:состав\w*|сгенериру\w*|придум\w*|подготов\w*|созда\w*|дай)\b", question
     ) and re.search(r"\b(?:вопрос\w*|тест\w*|квиз\w*)\b", question):
         return "quiz"
+    if re.search(r"\bвопрос\w*\b", question) and re.search(
+        r"\b(?:покажи\w*|примеры?|в\s+базе|для\s+самопроверки)\b", question
+    ):
+        return "practice"
+    if re.search(r"\b(?:где|как\s+часто|в\s+каких\s+ролях)\s+встреча\w*\b", question):
+        return "skill"
     if re.search(r"\b(?:какие|каких|какой)\s+(?:\w+\s+){0,2}навык\w*\b", question) and re.search(
         r"\b(?:изуч\w*|освои\w*|подтян\w*|прокач\w*|учить)\b", question
     ):
         return "learning"
-    if re.search(r"\bваканси\w*\b", question) and re.search(
-        r"\b(?:под\s+меня|мне|мо(?:й|я|е|и|ю|ей|их|им)|подбери\w*|порекомендуй\w*|подходящ\w*)\b",
-        question,
-    ):
-        return "vacancies"
+    if re.search(r"\bваканси\w*\b", question):
+        personal = re.search(
+            r"\b(?:(?:под|для)\s+меня|мне\s+под(?:ход|ой)\w*|(?:под|по)\s+мо(?:й|ей|ему|им|ю|его|ем|их))\b",
+            question,
+        )
+        if personal or re.fullmatch(r"(?:подбери|порекомендуй)(?:\s+мне)?\s+ваканси(?:и|ю)[.!?]?", question):
+            return "vacancies"
+        if re.search(
+            r"\b(?:найди\w*|покажи\w*|подбери\w*|порекомендуй\w*|каки[ея]\s+ваканси\w*|в\s+вакансии)\b",
+            question,
+        ):
+            return "vacancy_search"
     if re.search(r"\bнавык\w*\b", question) and re.search(
         r"\b(?:нуж\w*|требу\w*|востребован\w*)\b", question
     ):

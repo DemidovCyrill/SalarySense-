@@ -6,12 +6,14 @@ const origins = {
   model:'Ответ модели без базы знаний',
   data:'Расчёт по данным приложения',
 };
-const sourceCode = /^[DWM]\d+$/;
+const sourceCode = /^(?:[DWM]\d+|D[VEQS]-[a-z0-9-]+)$/;
 
 function citedText(text, sources) {
   const allowed = new Set((sources ?? []).map(source => source.id));
-  return text.replace(/ ?\[((?:[DWM]\d+[\s,;]*)+)\]/g, (mark, ids) => {
-    const confirmed = ids.match(/[DWM]\d+/g).filter(id => allowed.has(id));
+  return text.replace(/ ?\[([^\]\n]+)\]/g, (mark, ids) => {
+    const codes = ids.trim().split(/[\s,;]+/);
+    if (!codes.every(id => sourceCode.test(id))) return mark;
+    const confirmed = codes.filter(id => allowed.has(id));
     return confirmed.length ? `${mark.startsWith(' ') ? ' ' : ''}[${confirmed.join(', ')}]` : '';
   });
 }

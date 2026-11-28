@@ -50,11 +50,11 @@
 .knowledge-answer-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 8px; }
 .knowledge-answer h2 { font-size: 20px; }
 .knowledge-answer-heading span { font-size: 13px; }
-.knowledge-answer-text { color: var(--text); max-width: 68ch; white-space: pre-wrap; }
+.knowledge-answer-text { color: var(--text); max-width: 68ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .knowledge-answer-text + p { margin-top: 7px; font-size: 13px; }
 .knowledge-answer.knowledge-loading { display: flex; align-items: center; gap: 9px; color: var(--muted); min-height: 0; }
 .knowledge-error h2 { color: var(--amber); }
-.knowledge-sources { margin-top: 14px; }
+.knowledge-sources { margin-top: 14px; overflow-wrap: anywhere; }
 .knowledge-sources ol { display: grid; gap: 12px; padding-inline-start: 22px; }
 .knowledge-sources li p { margin: 4px 0 0; font-size: 14px; white-space: pre-wrap; }
 

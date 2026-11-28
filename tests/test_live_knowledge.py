@@ -2,14 +2,84 @@
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from app.backend import catalog
+from app.backend import catalog, market_skills
 from app.backend import vacancy_feed as feed
 from app.backend.rag.answer import REFUSAL, RagService
 from app.backend.server import create_app
 from tests.support import FakeClient
+
+
+def test_live_chat_retrieves_public_vacancies_skill_facts_esco_and_practice(settings, monkeypatch):
+    settings = replace(settings, demo_fixtures=False)
+    source = feed._snapshot_source(feed.HABR_SOURCE, feed.HABR_URL, "habr")
+    vacancy = {
+        "id": "habr-test-qa", "roleId": "qa", "title": "Инженер QA в Сигнале", "company": "Сигнал",
+        "region": "Москва", "format": "Удалённо", "level": "Middle", "mode": "live", "source": source["source"],
+        "snapshotVersion": source["version"], "published": source["date"], "fetched": source["date"],
+        "status": "active", "salary": None, "requirements": [], "listedSkills": ["REST API"],
+        "descriptionSkills": ["Postman"], "description": "Внутренние контакты: qa@example.invalid",
+        "url": "https://career.habr.com/vacancies/1000",
+    }
+    old = (datetime.now(UTC).date() - timedelta(days=20)).isoformat()
+    jobs = [
+        vacancy,
+        {**vacancy, "id": "habr-test-demo", "company": "Демонстрационная компания", "mode": "demo"},
+        {**vacancy, "id": "habr-test-old", "company": "Устаревшая компания", "fetched": old},
+    ]
+    feed._save_snapshot(settings.vacancy_snapshot_path, source, {job["id"]: job for job in jobs})
+    generated = [{
+        "text": f"Новая задача по исключениям Python {i}", "area": "Исключения",
+        "options": ["Один", "Два", "Три", "Четыре"], "answer": 0, "sourceId": "D40",
+    } for i in range(3)]
+    skill_source = f"DS-{market_skills.skill_id('Postman')}"
+    fake = FakeClient([
+        "У Сигнала нужна проверка REST API и работа с Postman. [DV-habr-test-qa]",
+        f"Postman встречается у тестировщиков. [{skill_source}]",
+        "[DS-market-placeholder]",
+        "[DS-market-placeholder]",
+        "Вопрос вне базы.",
+        "ESCO перечисляет навыки специалиста по интерфейсам. [DE-frontend-1]",
+        "Открытые задачи посвящены обработке исключений. [DQ-d40]",
+        json.dumps(generated),
+    ])
+    monkeypatch.setattr(RagService, "client", lambda _: fake)
+    client = TestClient(create_app(settings))
+
+    def ask(question):
+        response = client.post("/ask", json={"question": question})
+        assert response.is_success
+        return response.json()
+
+    found = ask("Найди мне вакансии QA с Postman в компании Сигнал по Москве")
+    assert found["answerMode"] == "rag"
+    assert found["sources"][0]["url"] == vacancy["url"]
+    assert found["sources"][0]["version"] == vacancy["snapshotVersion"]
+    assert "Postman" in found["sources"][0]["fragment"]
+    market_skill = ask("Где встречается Postman?")
+    assert market_skill["answerMode"] == "rag" and market_skill["sources"][0]["id"] == skill_source
+    fallback = ask("Как часто встречается Postman?")
+    assert fallback["answerMode"] == "model" and not fallback["sources"]
+    assert "1 из 1" in fake.calls[1][1]["content"] and "Навык Postman" in fake.calls[1][1]["content"]
+    esco = ask("Какие навыки ESCO есть у Frontend-разработчика?")
+    assert esco["sources"][0]["version"] == catalog.ESCO["version"]
+    assert esco["sources"][0]["url"] == catalog.ESCO["occupations"]["frontend"]["uri"]
+    assert "DE-designer" not in fake.calls[-1][1]["content"]
+    practice = ask("Покажи примеры вопросов по Python")
+    assert practice["sources"][0]["id"] == "DQ-d40"
+    assert "блоке else" in practice["sources"][0]["fragment"]
+    assert "DQ-d41" not in fake.calls[-1][1]["content"]
+    assert ask("Составь вопросы для проверки навыка Python")["sources"][0]["id"] == "D40"
+    assert "Открытые примеры по теме" in fake.calls[-1][1]["content"]
+
+    sent = "\n".join(messages[1]["content"] for messages in fake.calls)
+    assert all(text not in sent for text in ("qa@example.invalid", "habr-test-demo", "habr-test-old"))
+    assert all(question["text"] not in sent for item in catalog.LEARNING_CHECKS for question in item["questions"])
+    reference_hits = client.app.state.rag.retrieve("REST API")
+    assert reference_hits and all(hit.id[1:].isdigit() for hit in reference_hits)
 
 
 def test_live_skills_and_vacancies_use_session_evidence(settings):

@@ -157,6 +157,12 @@ def generate(
         f"{index + 1}. {_FORMATS[(start + index) % len(_FORMATS)]}"
         for index in range(QUESTION_COUNT)
     )
+    practice = next((doc for doc in rag.public_practice if doc.source["referenceId"] == hits[0].id), None)
+    examples = (
+        "\n\nОткрытые примеры по теме. Возьми их как ориентир формата, придумай другие ситуации "
+        f"и обоснуй ответы учебным фрагментом выше.\n{practice.text}"
+        if practice else ""
+    )
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
@@ -164,6 +170,7 @@ def generate(
             "content": (
                 f"Роль: {role}\nНавык: {skill}\n\n{build_context(hits, rag.settings.rag_context_chars)}"
                 f"\n\nСделай три разных задания по этому плану:\n{plan}"
+                + examples
                 + _exclusions(previous)
             ),
         },
