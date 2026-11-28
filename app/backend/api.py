@@ -769,7 +769,7 @@ async def ask(request: Request) -> dict[str, Any]:
             kind = knowledge_market.intent(normalized)
             if kind == "quiz":
                 return await _answer_quiz_question(request, question, normalized)
-            if kind in {"vacancies", "skills"}:
+            if kind in {"vacancies", "skills", "learning"}:
                 jobs = [
                     job for job in request.app.state.live_jobs.values()
                     if job["status"] == "active" and not job_is_stale(job)
@@ -778,7 +778,8 @@ async def ask(request: Request) -> dict[str, Any]:
                     result = knowledge_market.recommendations(_session(request), jobs)
                 else:
                     result = knowledge_market.role_skills(
-                        normalized, _session(request), jobs, request.app.state.vacancy_source
+                        normalized, _session(request), jobs, request.app.state.vacancy_source,
+                        learning=kind == "learning",
                     )
                 return await run_in_threadpool(service.answer_from_data, question, result)
         return await run_in_threadpool(service.answer, question)

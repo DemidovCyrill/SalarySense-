@@ -63,6 +63,10 @@ def intent(question: str) -> str | None:
         r"\b(?:состав\w*|сгенериру\w*|придум\w*|подготов\w*|созда\w*|дай)\b", question
     ) and re.search(r"\b(?:вопрос\w*|тест\w*|квиз\w*)\b", question):
         return "quiz"
+    if re.search(r"\b(?:какие|каких|какой)\s+(?:\w+\s+){0,2}навык\w*\b", question) and re.search(
+        r"\b(?:изуч\w*|освои\w*|подтян\w*|прокач\w*|учить)\b", question
+    ):
+        return "learning"
     if re.search(r"\bваканси\w*\b", question) and re.search(
         r"\b(?:под\s+меня|мне|мо(?:й|я|е|и|ю|ей|их|им)|подбери\w*|порекомендуй\w*|подходящ\w*)\b",
         question,
@@ -79,8 +83,11 @@ def answer(text: str, sources: list[dict] | None = None, **extra) -> dict:
     return {"answer": text, "sources": sources or [], **extra}
 
 
-def role_skills(question: str, session: dict, jobs: list[dict], source: dict | None) -> dict:
-    role = catalog.get_role(role_for(question, session["profile"]["roleId"]))
+def role_skills(
+    question: str, session: dict, jobs: list[dict], source: dict | None, *, learning: bool = False
+) -> dict:
+    profile = session["profile"]
+    role = catalog.get_role(role_for(question, profile["roleId"]))
     if role is None:
         return answer("Укажи роль. Например: «Какие навыки нужны на Middle Backend?»")
     level = next(
@@ -103,7 +110,7 @@ def role_skills(question: str, session: dict, jobs: list[dict], source: dict | N
         if level
         else ", ".join(map(catalog.skill_name, role["skillIds"])) + "."
     )
-    response = [f"{scope}\n\nБазовые навыки: {basics}"]
+    response = [scope] if learning else [f"{scope}\n\nБазовые навыки: {basics}"]
     citations = [
         {
             "id": rubric["id"],
@@ -123,11 +130,16 @@ def role_skills(question: str, session: dict, jobs: list[dict], source: dict | N
         live_source=source,
         live_jobs=cohort,
     )
-    frequencies = summary["requirements"][:8]
+    known = set()
+    if learning and role["id"] == profile["roleId"]:
+        known = set(profile["claims"]) | model.confirmed_topics(model.get_evidence(session, role["id"]))
+    frequencies = [item for item in summary["requirements"] if item["id"] not in known][:8]
     if frequencies:
         count = len(cohort)
         rows = "\n".join(f"• {item['skill']} — {item['count']} из {count}" for item in frequencies)
         sample = "Все грейды по роли" if not exact and level else "Срез вакансий"
+        if learning:
+            response.append("Что изучить в первую очередь · по частоте в вакансиях:")
         response.append(f"{sample}, {count} объявлений:\n{rows}")
         if not exact and level:
             response.append(f"В снимке нет вакансий с явным уровнем {level}.")
@@ -151,7 +163,14 @@ def role_skills(question: str, session: dict, jobs: list[dict], source: dict | N
                 }
             )
     else:
-        response.append("В актуальном снимке пока мало данных о навыках по этой роли.")
+        if learning and summary["requirements"]:
+            response.append("Все навыки из этой выборки уже отмечены в профиле или подтверждены тестом.")
+        else:
+            response.append("В актуальном снимке пока мало данных о навыках по этой роли.")
+            if learning:
+                catalog_topics = [catalog.skill_name(skill_id) for skill_id in role["skillIds"] if skill_id not in known]
+                if catalog_topics:
+                    response.append("Темы из каталога для изучения: " + ", ".join(catalog_topics) + ".")
     return answer("\n\n".join(response), citations)
 
 

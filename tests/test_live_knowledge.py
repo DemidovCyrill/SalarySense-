@@ -40,6 +40,14 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
             "listedSkills": labels,
             "url": f"https://career.habr.com/vacancies/{number}",
         }
+    jobs["habr-4"] = {
+        **template,
+        "id": "habr-4",
+        "roleId": "qa",
+        "title": "Middle QA",
+        "listedSkills": ["Тест-дизайн"],
+        "url": "https://career.habr.com/vacancies/4",
+    }
     feed._save_snapshot(settings.vacancy_snapshot_path, source, jobs)
     fake = FakeClient([
         "Начни с наиболее частых навыков. [M01]",
@@ -47,6 +55,9 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
         "Выбери знакомый навык для проверки. [M01]",
         "Сравни вакансии по подтверждённым навыкам. [M01]",
         "Подходит на 999%. [M01]",
+        "Начни с навыков, которые чаще всего встречаются. [M01]",
+        "Начни с тест-дизайна. [M01]",
+        "Сначала выбери роль. [M01]",
     ])
     client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
     init = client.get("/api/v1/bootstrap").json()
@@ -104,6 +115,21 @@ def test_live_skills_and_vacancies_use_session_evidence(settings):
     ] * 4
     client.patch("/api/v1/profile", json={"claim": {**claim, "known": False}})
     assert client.post(start, json={}).status_code == 409
+    study = {"question": "Какие навыки мне будет максимально полезно изучитт?"}
+    advice = client.post("/ask", json=study).json()
+    assert advice["answerMode"] == "rag" and "Backend" in advice["answer"]
+    assert "Python — 2 из 3" in advice["answer"]
+    assert all(text not in advice["answer"] for text in ("SQL", "Git", "QA"))
+    assert "Python — 2 из 3" in fake.calls[5][-1]["content"]
+    explicit = client.post(
+        "/ask", json={"question": "Какие навыки полезно изучить на Middle QA?"}
+    ).json()
+    assert "Middle" in explicit["answer"] and "Тест-дизайн" in explicit["answer"]
+    assert "Python" not in explicit["answer"]
+    with TestClient(client.app) as unselected:
+        advice = unselected.post("/ask", json=study).json()
+        assert "Выбери" in advice["answer"] or "Укажи роль" in advice["answer"]
+        assert len(advice["sources"]) == 1
 
 
 def test_chat_generates_python_questions_from_document_without_keys(settings):
