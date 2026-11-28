@@ -45,6 +45,8 @@ def test_live_chat_retrieves_public_vacancies_skill_facts_esco_and_practice(sett
         "ESCO перечисляет навыки специалиста по интерфейсам. [DE-frontend-1]",
         "Открытые задачи посвящены обработке исключений. [DQ-d40]",
         json.dumps(generated),
+        "Docker запускает приложения из образов. [d53]",
+        "Python — интерпретируемый язык программирования. [D52]",
     ])
     monkeypatch.setattr(RagService, "client", lambda _: fake)
     client = TestClient(create_app(settings))
@@ -74,6 +76,11 @@ def test_live_chat_retrieves_public_vacancies_skill_facts_esco_and_practice(sett
     assert "DQ-d41" not in fake.calls[-1][1]["content"]
     assert ask("Составь вопросы для проверки навыка Python")["sources"][0]["id"] == "D40"
     assert "Открытые примеры по теме" in fake.calls[-1][1]["content"]
+    for question, source_id in (("Что такое Docker?", "D53"), ("Объясни, что такое Python?", "D52")):
+        definition = ask(question)
+        assert definition["answerMode"] == "rag" and definition["sources"][0]["id"] == source_id
+        prompt = fake.calls[-1][1]["content"]
+        assert f"[{source_id}]" in prompt and "[DQ-" not in prompt and "[DV-" not in prompt
 
     sent = "\n".join(messages[1]["content"] for messages in fake.calls)
     assert all(text not in sent for text in ("qa@example.invalid", "habr-test-demo", "habr-test-old"))

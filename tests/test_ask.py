@@ -102,6 +102,8 @@ def test_cited_ids_parsing() -> None:
     allowed = {"D01", "D02"}
     assert cited_ids("[D01, D02] и [D02]", allowed) == ["D01", "D02"]
     assert cited_ids("без ссылок", allowed) == []
+    jobs = ["DV-trudvsem-492df440-ddba-11f1-8f75-1b460638d8af", "DV-trudvsem-42c8e390-d9d1-11f1-86de-0f73c66bc5cd"]
+    assert cited_ids(f"[{jobs[0].lower()}, {jobs[1]}, DV-unknown]", set(jobs)) == jobs
 
 
 def ask_app(settings: Settings, corpus_path: Path, replies: list[str]):

@@ -6,29 +6,33 @@ const origins = {
   model:'Ответ модели без базы знаний',
   data:'Расчёт по данным приложения',
 };
-const sourceCode = /^(?:[DWM]\d+|D[VEQS]-[a-z0-9-]+)$/;
+const sourceCode = /^(?:[DWM]\d+|D[VEQS]-[a-z0-9-]+)$/i;
 
 function citedText(text, sources) {
-  const allowed = new Set((sources ?? []).map(source => source.id));
+  const allowed = new Map((sources ?? []).map(source => [source.id.toLowerCase(), source.id]));
   return text.replace(/ ?\[([^\]\n]+)\]/g, (mark, ids) => {
-    const codes = ids.trim().split(/[\s,;]+/);
+    const codes = ids.split(/[\s,;]+/).filter(Boolean);
+    if (!codes.length) return mark;
     if (!codes.every(id => sourceCode.test(id))) return mark;
-    const confirmed = codes.filter(id => allowed.has(id));
+    const confirmed = codes.map(id => allowed.get(id.toLowerCase())).filter(Boolean);
     return confirmed.length ? `${mark.startsWith(' ') ? ' ' : ''}[${confirmed.join(', ')}]` : '';
   });
 }
 
 function answerSources(sources) {
   if (!sources?.length) return '';
-  return `<details class="source-details knowledge-sources">
+  return `<details class="source-details knowledge-sources" open>
     <summary>Источники · ${sources.length}</summary>
     <ol>${sources.map(source => {
       const url = safeUrl(source.url);
       const title = e(sourceCode.test(source.id) ? `${source.id} · ${source.title}` : source.title);
       const origin = [source.doc,source.section].filter(Boolean).map(e).join(' · ');
       return `<li>${url ? `<a class="text-link" href="${e(url)}" target="_blank" rel="noopener noreferrer">${title}</a>` : `<strong>${title}</strong>`}
-        ${origin ? `<p class="muted">${origin}</p>` : ''}
-        ${source.fragment ? `<p>${e(source.fragment)}</p>` : ''}
+        ${origin || source.fragment ? `<details class="knowledge-source-fragment">
+          <summary>Фрагмент источника</summary>
+          ${origin ? `<p class="muted">${origin}</p>` : ''}
+          ${source.fragment ? `<p>${e(source.fragment)}</p>` : ''}
+        </details>` : ''}
       </li>`;
     }).join('')}</ol>
   </details>`;

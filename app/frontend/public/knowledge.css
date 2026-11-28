@@ -55,7 +55,8 @@
 .knowledge-answer.knowledge-loading { display: flex; align-items: center; gap: 9px; color: var(--muted); min-height: 0; }
 .knowledge-error h2 { color: var(--amber); }
 .knowledge-sources { margin-top: 14px; overflow-wrap: anywhere; }
-.knowledge-sources ol { display: grid; gap: 12px; padding-inline-start: 22px; }
+.knowledge-sources ol { display: grid; gap: 8px; padding-inline-start: 22px; }
+.knowledge-source-fragment summary { color: var(--muted); }
 .knowledge-sources li p { margin: 4px 0 0; font-size: 14px; white-space: pre-wrap; }
 
 @media (max-width: 720px) {
