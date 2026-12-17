@@ -1,11 +1,11 @@
 import { api } from './api.js';
 import { chatPage, chatThread, profilePage, statisticsPage } from './screens.js';
-import { escape as e, icon } from './ui.js';
+import { escape as e } from './ui.js';
 
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const storage = 'salarysense-chat-v1';
-const navigation = [['chat','Чат','spark'],['statistics','Статистика','chart'],['profile','Профиль','settings']];
+const navigation = [['chat','Чат'],['statistics','Статистика'],['profile','Профиль']];
 const state = { data:null, messages:[], draft:'', pending:false, statistics:null, statisticsError:'' };
 const outbox = [];
 let noticeTimer;
@@ -44,8 +44,8 @@ function render(focus = '', scroll = false) {
   const role = state.data.roles.find(item => item.id === state.data.profile.roleId);
   root.classList.toggle('chat-shell',page === 'chat');
   root.innerHTML = `<header class="top">
-    <div class="top-inner"><a class="brand" href="#/chat" aria-label="SalarySense, чат"><img src="/assets/mark.svg" width="32" height="32" alt=""><span>SalarySense</span></a>
-    <nav aria-label="Основное меню">${navigation.map(([id,label,glyph]) => `<a href="#/${id}"${page === id ? ' aria-current="page"' : ''}>${icon(glyph,17)}<span>${label}</span></a>`).join('')}</nav>
+    <div class="top-inner"><a class="brand" href="#/chat" aria-label="SalarySense, чат">Salary<span>Sense</span></a>
+    <nav aria-label="Основное меню">${navigation.map(([id,label]) => `<a href="#/${id}"${page === id ? ' aria-current="page"' : ''}><span>${label}</span></a>`).join('')}</nav>
     <a class="role-link" href="#/profile">${e(role?.name ?? 'Выбрать роль')}</a></div>
   </header><main id="main" class="${page === 'chat' ? 'chat-main' : ''}" tabindex="-1">${views[page](state)}</main>`;
   if (page === 'chat') {
@@ -82,6 +82,7 @@ async function loadStats() {
 }
 
 function afterRoute() {
+  notice.classList.remove('visible');
   if (!state.data || location.hash === '#main') return;
   render();
   if (pageName() === 'statistics' && !state.statistics) void loadStats();
@@ -232,7 +233,13 @@ root.addEventListener('click', event => {
   if (!button || state.pending) return;
   const {action,value} = button.dataset;
   const message = state.messages.find(item => item.id === value);
-  if (action === 'prompt') void chat(value);
+  if (action === 'prompt') {
+    const composer = root.querySelector('#chat-message');
+    state.draft = value;
+    composer.value = value;
+    composer.focus();
+    composer.setSelectionRange(value.length, value.length);
+  }
   if (action === 'retry-chat' && message) void chat(message.query,value);
   if (action === 'test' || action === 'retry-test') void startTest(message?.attempt?.skillId ?? value);
   if (action === 'reload-stats') void loadStats();

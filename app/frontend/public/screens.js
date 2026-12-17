@@ -6,20 +6,14 @@ const action = (label, name, value = '', style = 'secondary') =>
 export const profileLink = '<a class="button secondary" href="#/profile">Открыть профиль</a>';
 
 const prompts = [
-  ['brief', 'Найти вакансии', 'Подбор по вашей роли и навыкам', 'Подбери вакансии под мой профиль'],
-  ['shield', 'Проверить навык', 'Короткий тест в чате', 'Составь тест по навыку'],
-  ['chart', 'Изучить рынок', 'Уровни, зарплаты и частые навыки', 'Расскажи о рынке по моей роли'],
+  ['Найти вакансии', 'Подбери вакансии под мой профиль'],
+  ['Проверить навык', 'Составь тест по '],
+  ['Узнать зарплаты', 'Какие зарплаты предлагают по моей роли?'],
 ];
 
 export function chatThread({ messages, pending, data }) {
-  return messages.length ? `<h1 class="sr-only">Чат</h1><div class="thread" role="log" aria-label="Диалог">${messages.map(message => messageView(message, data, pending)).join('')}</div>` : `<section class="welcome">
-      <div class="welcome-icon">${icon('spark',36)}</div>
-      <h1>Ваш карьерный помощник</h1>
-      <p>Подберите вакансии, проверьте навыки и узнайте, какие зарплаты предлагают работодатели в IT.</p>
-      <div class="prompts">${prompts.map(([glyph, title, detail, prompt]) => `<button type="button" class="prompt" data-action="prompt" data-value="${e(prompt)}">
-        <span class="prompt-icon">${icon(glyph,20)}</span><strong>${e(title)}</strong><span>${e(detail)}</span>
-      </button>`).join('')}</div>
-    </section>`;
+  if (!messages.length) return '<section class="welcome"><h1>Какую работу вы ищете?</h1></section>';
+  return `<h1 class="sr-only">Чат</h1><div class="thread" role="log" aria-label="Диалог">${messages.map(message => messageView(message, data, pending)).join('')}</div>`;
 }
 
 export function chatPage(state) {
@@ -27,22 +21,25 @@ export function chatPage(state) {
     <div class="chat-stream">${chatThread(state)}</div>
     <div class="composer-wrap"><form class="composer" id="chat-form" aria-label="Сообщение в чат">
       <label class="sr-only" for="chat-message">Ваш вопрос</label>
-      <textarea id="chat-message" name="message" rows="2" maxlength="1600" placeholder="Напишите ваш вопрос…" required>${e(state.draft)}</textarea>
-      <button type="submit" class="send" aria-label="Отправить сообщение">${icon('arrow',21)}</button>
-    </form><p class="composer-note">Для подбора вакансий укажите роль и навыки в <a href="#/profile">профиле</a>.</p></div>
+      <textarea id="chat-message" name="message" rows="2" maxlength="1600" placeholder="Например, найди вакансии аналитика на удалёнке" required>${e(state.draft)}</textarea>
+      <button type="submit" class="send" aria-label="Отправить сообщение">Отправить</button>
+    </form>
+    <div class="prompts">${prompts.map(([label, prompt]) =>
+      `<button type="button" class="prompt" data-action="prompt" data-value="${e(prompt)}">${label}</button>`
+    ).join('')}</div></div>
   </div>`;
 }
 
 function messageView(message, data, pending) {
   if (message.user) return `<article class="message user"><h2 class="sr-only">Вы</h2><p>${e(message.user)}</p></article>`;
-  if (message.waiting) return `<p class="thinking" id="message-${message.id}" role="status"><span class="loader" aria-hidden="true"></span> ${message.waiting === 'queued' ? 'Ждём предыдущий ответ…' : 'Готовим ответ…'}</p>`;
+  if (message.waiting) return `<p class="thinking" id="message-${message.id}" role="status">${message.waiting === 'queued' ? 'Ждём предыдущий ответ…' : 'Готовим ответ…'}</p>`;
   if (message.error) return `<article class="message error-message" id="message-${message.id}" tabindex="-1">
     <h2>Запрос не выполнен</h2><p>${e(message.error)}</p>
     ${action('Повторить', 'retry-chat', message.id)}
   </article>`;
   const modes = { rag:'Ответ по источникам', model:'Ответ модели', data:'Данные SalarySense', demo:'Демоданные' };
   return `<article class="message assistant" id="message-${message.id}" tabindex="-1">
-    <div class="assistant-name">${icon('spark',16)}<h2>SalarySense</h2><span>${e(modes[message.answerMode])}</span></div>
+    <div class="assistant-name"><h2>SalarySense</h2><span>${e(modes[message.answerMode])}</span></div>
     ${message.answer ? `<p class="message-text">${e(message.answer)}</p>` : ''}
     ${message.vacancies?.length ? `<div class="vacancy-list">${message.vacancies.map(vacancy).join('')}</div>` : ''}
     ${message.attempt ? quiz(message, data, pending) : message.skillId && Object.hasOwn(data.profile.claims,message.skillId) ? action('Начать тест','test',message.skillId,'primary') : ''}
@@ -76,7 +73,7 @@ function vacancy(job) {
     ${experience ? `<p class="muted">Требуемый опыт · ${e(experience)}</p>` : ''}
     ${known.length || confirmed.length || missing.length ? `<details class="vacancy-skill-details"><summary>Навыки · совпало ${known.length + confirmed.length} из ${known.length + confirmed.length + missing.length}</summary><dl class="vacancy-skills">${group('Знакомые',known)}${group('Подтверждённые темы',confirmed,'verified')}${group('Не указаны в профиле',missing)}</dl></details>` : ''}
     <div class="vacancy-foot">${job.mode === 'demo' || job.status === 'stale' ? `<span class="pill">${job.mode === 'demo' ? 'Демовакансия' : 'Устарела'}</span>` : ''}
-      ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">Открыть объявление${icon('up',17)}</a>` : ''}
+      ${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">Открыть объявление</a>` : ''}
     </div>
   </section>`;
 }
@@ -115,13 +112,13 @@ function quiz(message, data, pending) {
 export function statisticsPage({ data, statistics, statisticsError }) {
   const role = data.roles.find(role => role.id === data.profile.roleId);
   return `<div class="inner-page">
-    <header class="page-heading"><span class="page-icon">${icon('chart',23)}</span><div><h1>Статистика</h1>
-      <p>Вакансии, зарплаты и востребованные навыки по вашей роли.</p></div></header>
+    <header class="page-heading"><div><h1>Статистика</h1>
+      </div></header>
     ${!role ? `<section class="panel empty"><h2>Выберите роль</h2><p>Статистика появится после выбора роли в профиле.</p>${profileLink}</section>` :
       `<section class="panel stat-context"><div><h2>${e(role.name)}</h2><p>${[data.profile.region,data.profile.format].map(e).join(' · ')}</p></div>${profileLink}</section>
       ${data.snapshot?.mode === 'demo' ? '<p class="callout">Статистика по демоданным</p>' : ''}
       ${statisticsError ? `<p class="inline-error" role="alert">${e(statisticsError)}</p>${action('Повторить','reload-stats')}` :
-        statistics ? statPanels(statistics) : '<p class="empty" role="status"><span class="loader" aria-hidden="true"></span> Загружаем статистику…</p>'}`}
+        statistics ? statPanels(statistics) : '<p class="empty" role="status">Загружаем статистику…</p>'}`}
   </div>`;
 }
 
@@ -176,7 +173,7 @@ export function profilePage({ data }) {
   const experience = profile.experienceText ?? resume?.experienceText ?? '';
   const months = profile.experienceMonths ?? resume?.experienceMonths ?? '';
   return `<div class="inner-page">
-    <header class="page-heading"><span class="page-icon">${icon('settings',23)}</span><div><h1>Профиль</h1><p>Настройте поиск и добавьте навыки, которые хотите проверить.</p></div></header>
+    <header class="page-heading"><div><h1>Профиль</h1></div></header>
     <section class="panel"><h2>Роль и опыт</h2><p class="muted">Опыт и навыки из профиля считаются заявленными.</p>
       <form id="profile-form" class="form-stack">
         <div class="form-grid"><label>Роль<select name="roleId">${option('',profile.roleId ?? '', 'Выберите роль')}${directions.map(direction => {
@@ -190,10 +187,10 @@ export function profilePage({ data }) {
         <button class="button primary" type="submit">Сохранить профиль</button>
       </form>
     </section>
-    <section class="panel"><div class="panel-title"><span class="panel-icon">${icon('file',20)}</span><div><h2>Резюме</h2><p>Загрузите файл PDF, DOCX или TXT до 5 МБ либо вставьте текст.</p></div></div>
+    <section class="panel"><div class="panel-title"><div><h2>Резюме</h2><p>PDF, DOCX или TXT до 5 МБ</p></div></div>
       ${resume ? `<div class="resume-summary"><div><strong>${e(resume.filename)}</strong><p>Найдено навыков: ${Object.keys(resume.skills).length} · ${resume.analysisMode === 'local-model' ? 'Локальная модель' : 'Разбор текста'}</p></div>${action('Удалить резюме','delete-resume')}</div>` : ''}
       <form id="upload-form" class="upload-form"><label>Файл резюме<input name="file" type="file" accept=".pdf,.docx,.txt" required></label><button class="button secondary" type="submit">Загрузить</button></form>
-      <form id="paste-form" class="form-stack"><label>Текст резюме<textarea name="resumeText" rows="4" placeholder="Вставьте текст резюме" required></textarea></label><button class="button secondary" type="submit">Сохранить текст</button></form>
+      <details class="paste"><summary>Вставить текст резюме</summary><form id="paste-form" class="form-stack"><label>Текст резюме<textarea name="resumeText" rows="4" placeholder="Вставьте текст резюме" required></textarea></label><button class="button secondary" type="submit">Сохранить текст</button></form></details>
     </section>
     ${skillPanel(data, role)}
     <section class="panel"><h2>Данные профиля</h2><p class="muted">Удаление очистит резюме, навыки, опыт и результаты тестов в этой сессии.</p>
@@ -222,7 +219,7 @@ function skillPanel(data, role) {
       ${canTest ? action(pendingIds.has(id) ? 'Продолжить тест' : 'Начать тест','test',id) : ''}
       ${declared ? action('Убрать',removeAction,id,'quiet') : ''}</div></li>`;
   }).join('')}</ul>`;
-  return `<section class="panel"><div class="panel-title"><span class="panel-icon">${icon('shield',20)}</span><div><h2>Навыки</h2><p>Тест подтверждает только проверенную тему.</p></div></div>
+  return `<section class="panel"><div class="panel-title"><div><h2>Навыки</h2><p>Тест подтверждает только проверенную тему.</p></div></div>
     <form id="skill-form" class="upload-form"><label>Добавить навык вручную<input name="skill" maxlength="80" placeholder="Например, SQL" required></label><button class="button secondary" type="submit">Добавить</button></form>
     ${ownIds.length ? skillRows(ownIds) : '<p class="muted">Добавьте знакомые навыки или загрузите резюме.</p>'}
     ${suggested.length ? `<details class="more-skills"><summary>Навыки по выбранной роли (${suggested.length})</summary>${skillRows(suggested)}</details>` : ''}
