@@ -115,9 +115,6 @@ body:has(.chat-shell) { overflow: hidden; }
 .assistant { width: 100%; }
 .user { justify-self: end; max-width: min(80%, 540px); padding: 11px 16px; border-radius: 15px 15px 4px 15px; color: #183728; background: var(--tint); }
 .message p { white-space: pre-wrap; }
-.assistant-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--green); margin-bottom: 8px; }
-.assistant-name h2 { font-size: 15px; }
-.assistant-name > span { color: var(--muted); font-size: 12px; margin-left: 4px; }
 .message-text { max-width: 72ch; }
 .thinking, .error-message { color: var(--muted); }
 .vacancy-list { display: grid; gap: 16px; margin-top: 20px; }
@@ -137,7 +134,70 @@ body:has(.chat-shell) { overflow: hidden; }
 .match strong { display: block; color: var(--green); font-size: 26px; line-height: 1.15; }
 .frequency progress { width: 84px; height: 5px; margin: 6px 0 0 auto; }
 .paste { margin-top: 12px; font-size: 14px; }
-.thinking { font-size: 14px; padding-block: 8px; }
+.thinking { font-size: 14px; padding-block: 8px; min-width: 0; }
+.loading-label { color: var(--green-dark); font-weight: 500; }
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 13px;
+  margin-top: 14px;
+  max-width: 660px;
+}
+.skeleton i { height: 10px; border-radius: 6px; background: #dfe8df; }
+.loading-reply .skeleton { width: min(94%, 490px); }
+.loading-reply i:nth-child(2) { width: 68%; }
+.loading-reply i:nth-child(n+3) { display: none; }
+.loading-jobs .skeleton, .loading-test .skeleton, .loading-stats .skeleton {
+  padding: clamp(16px,3vw,24px);
+  border-radius: 22px;
+  border: 1px solid #dfe3da;
+  background: var(--paper);
+  max-width: none;
+}
+.loading-jobs i:first-child { width: 20%; background: #cee3d7; }
+.loading-jobs i:nth-child(2) { width: 52%; height: 19px; }
+.loading-jobs i:nth-child(3) { width: 65%; }
+.loading-jobs i:last-child { width: 31%; margin-top: 8px; height: 15px; }
+.loading-jobs .skeleton::before {
+  content: ""; position: absolute; right: 6%; top: 24px;
+  width: 11%; height: 24px; border-radius: 7px; background: #cee3d7;
+}
+.loading-test .skeleton { max-width: 700px; gap: 9px; }
+.loading-test i:first-child { width: 72%; height: 14px; margin-bottom: 10px; }
+.loading-test i:not(:first-child) { height: 36px; border-radius: 9px; background: #edf2ed; }
+.loading-stats i {
+  height: 32px;
+  background: linear-gradient(to right,#e5ece5 22%,transparent 22% 30%,#edf2ed 30% 46%,transparent 46% 54%,#e5ece5 54% 72%,transparent 72% 80%,#edf2ed 80%);
+}
+.loading-stats i:first-child { background: #e2ece4; }
+@keyframes sweep { from { translate: -100% 0; } to { translate: 100% 0; } }
+@keyframes appear { from { opacity: 0; translate: 0 9px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton::after, .loading-label::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(108deg, transparent 26%, #ffffffb8 50%, transparent 74%);
+    animation: sweep 1.65s ease-in-out infinite;
+  }
+  .loading-label { display: inline-block; position: relative; overflow: hidden; vertical-align: middle; }
+  .loading-label::after { opacity: .44; }
+  .arrived .vacancy, .arrived .message-text, .arrived .quiz, .skeleton {
+    animation: appear .32s cubic-bezier(.2,.7,.2,1) backwards;
+  }
+  .arrived .vacancy:nth-child(2) { animation-delay: 65ms; }
+  .arrived .vacancy:nth-child(n+3) { animation-delay: 130ms; }
+  @supports (interpolate-size: allow-keywords) {
+    details::details-content {
+      interpolate-size: allow-keywords;
+      height: 0;
+      overflow: clip;
+      transition: height .26s cubic-bezier(.2,.7,.2,1), content-visibility .26s allow-discrete;
+    }
+    details[open]::details-content { height: auto; overflow-clip-margin: 5px; }
+  }
+}
 .composer:has(textarea:not(:placeholder-shown)) + .prompts { visibility: hidden; }
 .vacancy-head, .quiz-meta, .stat-context, .resume-summary { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px 16px; }
 .panel-title p, .stat-context p, .role-readiness { color: var(--muted); font-size: 14px; margin-top: 4px; }
@@ -148,7 +208,26 @@ body:has(.chat-shell) { overflow: hidden; }
 .vacancy-foot a { text-decoration: none; margin-left: auto; padding: 10px 16px; color: var(--green-dark); background: var(--tint); border-radius: 12px; font-weight: 600; }
 .vacancy-foot a:hover { background: #cfe5db; }
 summary { color: var(--green); cursor: pointer; min-height: 40px; padding-block: 9px; font-weight: 500; }
-summary::marker { font-size: .75em; }
+summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+}
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: linear-gradient(currentColor 0 0) center / 100% 1.5px no-repeat,
+              linear-gradient(currentColor 0 0) center / 1.5px 100% no-repeat;
+  transition: background-size .2s, rotate .28s;
+}
+details[open] > summary::after { background-size: 100% 1.5px, 1.5px 0; rotate: 180deg; }
+.sources summary { gap: 8px; }
+.sources ul { border-left: 2px solid #c9dcd0; list-style: none; }
 .vacancy-skill-details { flex: 1 1 180px; }
 .vacancy-skills { display: grid; gap: 12px; margin: 12px 0; }
 .vacancy-skills dt { font-weight: 600; }
@@ -368,7 +447,7 @@ progress::-moz-progress-bar { background: var(--green); }
 @keyframes reveal { from { translate: 0 -6px; } }
 @keyframes draw { from { scale: 0 1; } }
 @media (prefers-reduced-motion: no-preference) {
-  .welcome, .inner-page, .thread > :last-child, .quiz-form fieldset {
+  .welcome, .inner-page, .thread > .user:last-child, .quiz-form fieldset {
     animation: settle .38s cubic-bezier(.16,1,.3,1);
   }
   details[open] > :not(summary), .notice.visible, .test-skills { animation: reveal .24s ease-out; }

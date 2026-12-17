@@ -40,6 +40,10 @@ function render(focus = '', scroll = false) {
     if (scroll || nearEnd) stream.scrollTop = stream.scrollHeight;
     const target = focus && document.getElementById(focus);
     if (target) {
+      target.classList.add('arrived');
+      if (nearEnd && target.querySelector('.vacancy-list') && target.matches('.thread > :last-child')) {
+        stream.scrollTop = Math.max(0, stream.scrollTop + target.getBoundingClientRect().top - stream.getBoundingClientRect().top - 24);
+      }
       if (document.activeElement !== composer) target.focus({preventScroll:true});
       const quiz = target.querySelector('.quiz');
       if (quiz && (nearEnd || target === stream.querySelector('.thread > :last-child'))) {
@@ -63,7 +67,8 @@ function render(focus = '', scroll = false) {
   if (focus) document.getElementById(focus)?.focus();
 }
 
-function announce(message, error = false) {
+function announce(message, error = false, loading = false) {
+  notice.classList.toggle('loading-label',loading);
   notice.textContent = message;
   notice.classList.toggle('notice-error',error);
   notice.classList.add('visible');
@@ -138,10 +143,23 @@ async function sendMessages() {
       if (item.answer) return [{role:'assistant',text:item.answer.slice(0,600)}];
       return [];
     }).slice(-6);
-    response.waiting = 'active';
-    if (pageName() === 'chat') render();
+    if (response.waiting === 'queued') {
+      response.waiting = 'active';
+      if (pageName() === 'chat') render();
+    }
+    const started = performance.now();
     try {
-      Object.assign(response,await api.assistant(response.query,recent));
+      const result = await api.assistant(response.query,recent);
+      const remaining = 1000 - (performance.now() - started);
+      if (Array.isArray(result.vacancies) && remaining > 0 && pageName() === 'chat' && !document.hidden) {
+        if (!document.getElementById('message-' + response.id)?.matches('.loading-jobs')) {
+          response.searching = true;
+          render();
+        }
+        await new Promise(resolve => setTimeout(resolve,remaining));
+        delete response.searching;
+      }
+      Object.assign(response,result);
       if (response.attempt) keepLatestQuiz(response);
     }
     catch (error) { response.error = error.message; }
@@ -249,14 +267,14 @@ root.addEventListener('submit', event => {
     const file = data.get('file');
     if (file?.size) {
       if (file.size > 5 * 1024 * 1024) { announce('Выберите файл до 5 МБ.',true); return; }
-      announce('Разбираем резюме на этом компьютере…');
+      announce('Разбираем резюме на этом компьютере…',false,true);
       void changeProfile(() => api.uploadResume(file.name,file),'Резюме обработано. Данные в профиле.');
     }
   }
   if (form.id === 'paste-form') {
     const text = String(data.get('resumeText')).trim();
     if (text) {
-      announce('Разбираем резюме на этом компьютере…');
+      announce('Разбираем резюме на этом компьютере…',false,true);
       void changeProfile(() => api.uploadResume('resume.txt',new Blob([text])),'Данные добавлены в профиль');
     }
   }

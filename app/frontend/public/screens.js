@@ -30,6 +30,13 @@ export function chatPage(state) {
   </div>`;
 }
 
+function loading(kind, text, id = '') {
+  return `<div class="thinking loading-${kind}" role="status"${id ? ` id="message-${e(id)}"` : ''}>
+    <span class="loading-label">${e(text)}</span>
+    <div class="skeleton" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  </div>`;
+}
+
 function messageView(message, data, pending) {
   if (message.pickTest) {
     const ids = Object.keys(data.profile.claims).filter(id => data.skills[id]);
@@ -37,16 +44,23 @@ function messageView(message, data, pending) {
       ${ids.length && data.profile.roleId ? `<div class="test-skills">${ids.map(id => action(data.skills[id].name,'test',id)).join('')}</div>`
         : `<p>Выберите роль и отметьте знакомые навыки в профиле.</p>${profileLink}`}</section>`;
   }
-  if (message.waiting && message.skillId) return `<section class="quiz" role="status"><h2>${e(data.skills[message.skillId]?.name)}</h2><p class="thinking">Готовим и проверяем три вопроса…</p></section>`;
+  if (message.waiting === 'queued') return '<p class="thinking">Ждём предыдущий ответ…</p>';
+  if (message.waiting) {
+    if (message.skillId || /(?:тест|квиз)(?![а-яё])|проверь меня/iu.test(message.query)) {
+      return loading('test','Готовим и проверяем три вопроса…',message.id);
+    }
+    if (message.searching || /ваканси|подбери|ищу работу/iu.test(message.query)) {
+      return loading('jobs','Подбираем вакансии…',message.id);
+    }
+    return loading('reply','Готовим ответ…',message.id);
+  }
   if (message.user) return `<article class="message user"><h2 class="sr-only">Вы</h2><p>${e(message.user)}</p></article>`;
-  if (message.waiting) return `<p class="thinking" id="message-${message.id}" role="status">${message.waiting === 'queued' ? 'Ждём предыдущий ответ…' : 'Готовим ответ…'}</p>`;
   if (message.error) return `<article class="message error-message" id="message-${message.id}" tabindex="-1">
     <h2>Запрос не выполнен</h2><p>${e(message.error)}</p>
     ${action('Повторить', 'retry-chat', message.id)}
   </article>`;
-  const modes = { rag:'Ответ по источникам', model:'Ответ модели', data:'Данные SalarySense', demo:'Демоданные' };
   return `<article class="message assistant" id="message-${message.id}" tabindex="-1">
-    <div class="assistant-name"><h2>SalarySense</h2><span>${e(modes[message.answerMode])}</span></div>
+    <h2 class="sr-only">Ассистент</h2>
     ${message.answer ? `<p class="message-text">${e(message.answer)}</p>` : ''}
     ${message.vacancies?.length ? `<div class="vacancy-list">${message.vacancies.map(vacancy).join('')}</div>` : ''}
     ${message.attempt ? quiz(message, data, pending) : message.skillId ? data.profile.roleId && Object.hasOwn(data.profile.claims,message.skillId) ? action('Начать тест','test',message.skillId,'primary') : profileLink : ''}
@@ -139,7 +153,7 @@ export function statisticsPage({ data, statistics, statisticsError }) {
       `
       ${data.snapshot?.mode === 'demo' ? '<p class="callout">Статистика по демоданным</p>' : ''}
       ${statisticsError ? `<p class="inline-error" role="alert">${e(statisticsError)}</p>${action('Повторить','reload-stats')}` :
-        statistics ? statPanels(statistics) : '<p class="empty" role="status">Загружаем статистику…</p>'}`}
+        statistics ? statPanels(statistics) : loading('stats','Загружаем статистику…')}`}
   </div>`;
 }
 
