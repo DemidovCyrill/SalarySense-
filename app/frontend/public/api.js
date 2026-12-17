@@ -1,11 +1,11 @@
 const base = '/api/v1';
 
-async function request(path, method = 'GET', data, prefix = base) {
+async function request(path, method = 'GET', data, prefix = base, raw = false) {
   let response;
   try {
     response = await fetch(prefix + path, {
-      method, credentials:'same-origin', headers:data === undefined ? {} : { 'Content-Type':'application/json' },
-      body:data === undefined ? undefined : JSON.stringify(data),
+      method, credentials:'same-origin', headers:data === undefined ? {} : { 'Content-Type':raw ? 'application/octet-stream' : 'application/json' },
+      body:raw || data === undefined ? data : JSON.stringify(data),
     });
   } catch {
     throw new Error('Связь с сервером прервалась. Попробуйте ещё раз.');
@@ -19,6 +19,10 @@ export const api = {
   bootstrap:() => request('/bootstrap'),
   saveProfile:data => request('/profile','PATCH',data),
   deleteProfile:() => request('/profile','DELETE'),
+  uploadResume:(filename,data) => request('/profile/resume?' + new URLSearchParams({filename}),'PUT',data,base,true),
+  deleteResume:() => request('/profile/resume','DELETE'),
+  statistics:() => request('/statistics'),
+  assistant:message => request('/assistant','POST',{message}),
   market:(roleId,region,format,mode) => request('/market?' + new URLSearchParams({ roleId,region,format,mode })),
   job:id => request(`/vacancies/${encodeURIComponent(id)}`),
   jobDescription:id => request(`/vacancies/${encodeURIComponent(id)}/description`),

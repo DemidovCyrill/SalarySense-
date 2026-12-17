@@ -19,6 +19,14 @@ def _vacancy_document(job: dict) -> Document:
     for key, title in (("level", "Грейд"), ("region", "Регион"), ("format", "Формат работы")):
         if job.get(key):
             fields.append(f"{title} {job[key]}")
+    experience = job.get("experience") or {}
+    minimum, maximum = experience.get("minMonths"), experience.get("maxMonths")
+    if minimum == 0:
+        fields.append("Опыт работы не требуется")
+    elif minimum is not None:
+        fields.append(f"Опыт работы от {minimum} месяцев")
+    if maximum is not None:
+        fields.append(f"Верхняя граница опыта {maximum} месяцев")
     labels = list(dict.fromkeys(market_skills.display_label(label) for label in market_skills.observed_labels(job)))
     if labels:
         fields.append("Найденные навыки: " + ", ".join(labels))

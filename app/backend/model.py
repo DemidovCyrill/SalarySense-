@@ -80,6 +80,15 @@ def normalize_binary_claims(session: dict[str, Any]) -> None:
     claims = session["profile"]["claims"]
     for skill_id in claims:
         claims[skill_id] = KNOWN_RANK
+    initialize_resume_fields(session["profile"])
+
+
+def initialize_resume_fields(profile: dict[str, Any]) -> None:
+    for key, default in (
+        ("resume", None), ("customSkills", {}),
+        ("experienceMonths", None), ("experienceText", ""),
+    ):
+        profile.setdefault(key, default)
 
 
 def new_session(sample: bool, *, demo_fixtures: bool = True) -> dict[str, Any]:
@@ -108,14 +117,17 @@ def new_session(sample: bool, *, demo_fixtures: bool = True) -> dict[str, Any]:
                     },
                 }
             )
+    profile = {
+        "roleId": "frontend" if sample else None,
+        **DEFAULT_FILTERS,
+        "revision": 1,
+        "sample": sample,
+        "claims": dict(_SAMPLE_CLAIMS) if sample else {},
+    }
+    if not demo_fixtures:
+        initialize_resume_fields(profile)
     return {
-        "profile": {
-            "roleId": "frontend" if sample else None,
-            **DEFAULT_FILTERS,
-            "revision": 1,
-            "sample": sample,
-            "claims": dict(_SAMPLE_CLAIMS) if sample else {},
-        },
+        "profile": profile,
         "materials": initial_materials() if demo_fixtures else copy.deepcopy(catalog.LEARNING_CHECKS),
         "attempts": attempts,
     }
@@ -606,7 +618,7 @@ def public_profile(session: dict[str, Any]) -> dict[str, Any]:
             }
         )
     return {
-        **profile,
+        **{key: value for key, value in profile.items() if not key.startswith("_")},
         "evidence": get_evidence(session, profile["roleId"]),
         "attempts": attempts,
     }

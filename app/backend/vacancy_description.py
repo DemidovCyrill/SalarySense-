@@ -18,9 +18,18 @@ _SCHEMA = re.compile(
     r"""<script\b[^>]*\btype=["']application/ld\+json["'][^>]*>(.*?)</script\s*>""",
     re.IGNORECASE | re.DOTALL,
 )
-_BLOCKS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "section"}
+_BLOCKS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "section", "tr"}
 _HIDDEN = {"script", "style", "template"}
 _MAX_PAGE = 1_500_000
+_CONTACTS = (
+    re.compile(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}", re.I),
+    re.compile(r"(?<!\d)(?:(?:\+7|8)[ \t().-]*)?(?:[ \t().-]*\d){10}(?!\d)"),
+    re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/[\w+/.-]+|(?<!\w)@[\w_]{3,}", re.I),
+    re.compile(
+        r"^\s*(?:контактное лицо|имя контактного лица|ответственный за вакансию)\s*[:–—-].*$",
+        re.I | re.M,
+    ),
+)
 
 
 class DescriptionUnavailable(Exception):
@@ -72,6 +81,12 @@ def plain_description(body: str) -> str:
     return "\n\n".join(line for line in lines if line)
 
 
+def redact_contacts(text: str) -> str:
+    for pattern in _CONTACTS:
+        text = pattern.sub("[контакт скрыт]", text)
+    return text
+
+
 @lru_cache(maxsize=256)
 def _fetch(url: str, hour: int) -> str:
     request = Request(url, headers={"User-Agent": "SalarySense/0.1 (local vacancy reader)"})
@@ -85,7 +100,7 @@ def _fetch(url: str, hour: int) -> str:
     if len(data) <= _MAX_PAGE and (
         description := parse_description(data.decode("utf-8", errors="replace"))
     ):
-        return description
+        return redact_contacts(description)
     raise DescriptionUnavailable
 
 
@@ -100,37 +115,58 @@ class SkillMentions:
         names = {key(label): display_label(label) for label in labels}
         names.update({key(item["name"]): item["name"] for item in catalog.SKILLS.values()})
         common = (
-            "PostgreSQL",
-            "React.js",
-            "HTML",
-            "CSS",
-            "HTTP",
-            "REST",
-            "TypeScript",
-            "Kubernetes",
-            "Redis",
-            "Apache Kafka",
-            "Playwright",
-            "Selenium",
-            "MySQL",
-            "MongoDB",
-            "Django",
-            "FastAPI",
-            "Node.js",
-            "Spring Boot",
-            "GitLab CI",
-            "Jenkins",
-            "Terraform",
-            "Ansible",
-            "Prometheus",
-            "Grafana",
-            "Figma",
+            "PostgreSQL", "MySQL", "Oracle", "SQLite", "Microsoft SQL Server", "Redis",
+            "MongoDB", "ClickHouse", "Elasticsearch", "OpenSearch", "Apache Kafka",
+            "RabbitMQ", "gRPC", "GraphQL", "WebSocket", "OpenAPI", "HTTP", "REST",
+            "Golang", "C++", "C#", "PHP", "Rust", "Kotlin", "Scala", "Ruby",
+            ".NET", "ASP.NET Core", "Django", "FastAPI", "Flask", "Spring Boot",
+            "Spring Framework", "Hibernate", "Maven", "Gradle", "Laravel", "Symfony",
+            "Node.js", "NestJS", "Express.js", "Vue.js", "Nuxt", "Next.js",
+            "React.js", "Redux", "Angular", "Svelte", "Vite", "Webpack", "HTML", "CSS",
+            "Sass", "Tailwind CSS", "TypeScript", "Storybook", "React Testing Library",
+            "Swift", "SwiftUI", "UIKit", "Xcode", "Android SDK", "Android Studio",
+            "Jetpack Compose", "Flutter", "Dart", "React Native", "Kotlin Multiplatform",
+            "Playwright", "Selenium", "Cypress", "Jest", "JUnit", "pytest", "Postman",
+            "Appium", "Allure", "JMeter", "Charles Proxy", "TestRail", "Mocking",
+            "Kubernetes", "Helm", "Istio", "OpenShift", "Argo CD", "GitLab CI", "Jenkins",
+            "GitHub Actions", "Terraform", "Ansible", "Pulumi", "Prometheus", "Grafana",
+            "OpenTelemetry", "Loki", "Zabbix", "Nginx", "Bash", "PowerShell",
+            "AWS", "Azure", "Google Cloud", "Yandex Cloud", "Vault",
+            "OWASP", "SOC", "SIEM", "DLP", "WAF", "Kali Linux", "Burp Suite",
+            "MITRE ATT&CK", "Wireshark", "ISO 27001", "Пентест", "Аудит безопасности",
+            "pandas", "NumPy", "scikit-learn", "PyTorch", "TensorFlow", "CatBoost",
+            "Hugging Face", "MLOps", "MLflow", "LLM", "NLP", "RAG", "Spark",
+            "Apache Airflow", "Tableau", "Power BI", "DataLens", "dbt", "Excel",
+            "A/B-тестирование", "Анализ данных", "Математическая статистика",
+            "Figma", "FigJam", "Adobe Photoshop", "Продуктовая аналитика",
+            "Пользовательские исследования", "Юнит-экономика", "Продуктовые метрики",
+            "Управление продуктом", "Управление проектами", "Scrum", "Kanban",
+            "Jira", "Confluence", "BPMN", "UML", "Системный анализ",
         )
         names.update({key(label): label for label in common})
-        self.names = {label: value for label, value in names.items() if len(label) >= 3}
+        aliases = {
+            "argocd": "Argo CD", "k8s": "Kubernetes", "k8": "Kubernetes",
+            "kafka": "Apache Kafka", "ms sql": "Microsoft SQL Server",
+            "mssql": "Microsoft SQL Server", "postgres": "PostgreSQL",
+            "reactjs": "React.js", "nodejs": "Node.js", "vuejs": "Vue.js",
+            "vue": "Vue.js", "powerbi": "Power BI", "a/b тестирование": "A/B-тестирование",
+            "автоматизация тестирования": "Автоматизация тестирования",
+            "автоматизации тестирования": "Автоматизация тестирования",
+            "ручное тестирование": "Ручное тестирование", "ручного тестирования": "Ручное тестирование",
+            "функциональное тестирование": "Функциональное тестирование",
+            "функционального тестирования": "Функциональное тестирование",
+            "регрессионное тестирование": "Регрессионное тестирование",
+            "регрессионного тестирования": "Регрессионное тестирование",
+            "тестирование веб-интерфейсов": "Тестирование веб-интерфейсов",
+            "тестирования веб-интерфейсов": "Тестирование веб-интерфейсов", "дизайн-система": "Дизайн-системы",
+        }
+        names.update(aliases)
+        self.names = {
+            label: value for label, value in names.items() if len(label) >= 3 or label == "c#"
+        }
         self.pattern = re.compile(
             r"(?<!\w)("
-            + "|".join(map(re.escape, sorted(self.names, key=len, reverse=True)))
+            + "|".join(map(re.escape, sorted(self.names, key=lambda label: (-len(label), label))))
             + r")(?!\w)"
         )
 
@@ -143,4 +179,4 @@ class SkillMentions:
             if identifier not in seen:
                 seen.add(identifier)
                 found.append(name)
-        return found[:30]
+        return found

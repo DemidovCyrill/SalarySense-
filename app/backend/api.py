@@ -13,12 +13,13 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, knowledge_market, model
+from . import catalog, knowledge_market, model, resume
 from .errors import ApiError
 from .level_criteria import for_role as calculated_criteria
 from .rag import quiz
@@ -67,13 +68,7 @@ def _regions(request: Request) -> list[str]:
 
 async def read_body(request: Request) -> dict[str, Any]:
     """Читает JSON-объект с ограничением размера и единым сообщением об ошибке."""
-    limit = _settings(request).body_limit
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit:
-        raise ApiError(413, "Данные запроса слишком большие.")
-    raw = await request.body()
-    if len(raw) > limit:
-        raise ApiError(413, "Данные запроса слишком большие.")
+    raw = await _bounded_body(request, _settings(request).body_limit, "Данные запроса слишком большие.")
     try:
         payload = json.loads(raw.decode("utf-8") or "{}")
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -81,6 +76,20 @@ async def read_body(request: Request) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ApiError(400, "Не удалось прочитать запрос.")
     return payload
+
+
+async def _bounded_body(request: Request, limit: int, message: str) -> bytes:
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdigit() and (
+        len(declared) > 12 or int(declared) > limit
+    ):
+        raise ApiError(413, message)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit:
+            raise ApiError(413, message)
+        raw.extend(chunk)
+    return bytes(raw)
 
 
 def _public_material(material: dict[str, Any]) -> dict[str, Any]:
@@ -202,10 +211,11 @@ async def get_profile(request: Request) -> dict[str, Any]:
 
 @router.patch("/profile")
 async def patch_profile(request: Request) -> dict[str, Any]:
-    session = _session(request)
     payload = await read_body(request)
-    profile = session["profile"]
+    return _change_profile(request, lambda profile: _apply_profile_patch(request, profile, payload))
 
+
+def _apply_profile_patch(request: Request, profile: dict, payload: dict) -> None:
     if "roleId" in payload and (
         not isinstance(payload["roleId"], str) or payload["roleId"] not in _roles(request)
     ):
@@ -233,17 +243,55 @@ async def patch_profile(request: Request) -> dict[str, Any]:
             or not 0 <= rank < len(catalog.EXPERIENCE)
         ):
             raise ApiError(400, "Выберите опыт из списка.")
-        if rank is None:
-            profile["claims"].pop(skill_id, None)
-        else:
-            profile["claims"][skill_id] = rank if _settings(request).demo_fixtures else model.KNOWN_RANK
+        if rank is not None and not _settings(request).demo_fixtures:
+            rank = model.KNOWN_RANK
+        resume.update_claim(profile, skill_id, rank)
 
     for key in ("roleId", "region", "format"):
         if key in payload:
             profile[key] = payload[key]
 
-    profile["revision"] += 1
-    return model.public_profile(session)
+    resume.edit_profile(profile, payload, _skills(request))
+
+
+def _change_profile(request: Request, change: Callable[[dict], None]) -> dict[str, Any]:
+    def apply(session: dict) -> dict:
+        if not _settings(request).demo_fixtures:
+            model.remove_demo_data(session)
+            model.normalize_binary_claims(session)
+        model.add_learning_checks(session)
+        profile = session["profile"]
+        change(profile)
+        profile["revision"] += 1
+        return model.public_profile(session)
+
+    if request.state.session_new:
+        # A first request may upload directly, before any session cookie exists.
+        session = copy.deepcopy(_session(request))
+        result = apply(session)
+        request.state.session_state = session
+        return result
+    result = request.app.state.store.change(request.state.session_id, apply)
+    if result is None:
+        raise ApiError(409, "Сессия изменилась. Откройте профиль ещё раз.")
+    request.state.session_committed = True
+    return result
+
+
+@router.put("/profile/resume")
+async def put_resume(request: Request) -> dict[str, Any]:
+    data = await _bounded_body(request, resume.MAX_UPLOAD_BYTES, "Файл резюме должен быть не больше 5 МБ.")
+    skills = _skills(request)
+    filename = request.query_params.get("filename", "")
+    result = await run_in_threadpool(resume.analyze, filename, data, skills)
+    if not (result["skills"] or result["experienceText"] or result["experienceMonths"] is not None):
+        raise ApiError(422, "Не удалось выделить навыки или опыт. Добавьте их вручную или уточните текст.")
+    return _change_profile(request, lambda profile: resume.replace(profile, result, skills))
+
+
+@router.delete("/profile/resume")
+async def delete_resume(request: Request) -> dict[str, Any]:
+    return _change_profile(request, lambda profile: resume.replace(profile, None, _skills(request)))
 
 
 @router.delete("/profile")
@@ -491,21 +539,30 @@ def _previous_questions(session: dict, skill_id: str) -> tuple[str, ...]:
 
 @router.post("/checks/ai-attempts", status_code=201)
 async def generate_ai_attempt(request: Request) -> dict[str, Any]:
+    payload = await read_body(request)
+    return_to = payload.get("returnTo")
+    return await _generate_ai_attempt(request, payload.get("skillId"), return_to, from_chat=return_to == "#/chat")
+
+
+async def _generate_ai_attempt(
+    request: Request, skill_id: Any, return_to: Any = "#/skills", *, from_chat: bool = False,
+) -> dict[str, Any]:
     if _settings(request).demo_fixtures:
         raise ApiError(404, "Генерация проверок доступна в рабочем режиме.")
     session = _session(request)
-    payload = await read_body(request)
-    skill_id = payload.get("skillId")
     role_id = session["profile"]["roleId"]
     role = _roles(request).get(role_id)
-    if role is None or not isinstance(skill_id, str) or skill_id not in role["skillIds"]:
-        raise ApiError(400, "Выбери навык из каталога текущей роли.")
+    public_skills = request.app.state.market_skills.skills
+    if role is None:
+        raise ApiError(400, "Выбери целевую роль в профиле, чтобы сохранить результат теста.")
+    if not isinstance(skill_id, str) or skill_id not in public_skills or (not from_chat and skill_id not in role["skillIds"]):
+        raise ApiError(400, "Выбери навык, для которого в базе есть учебные материалы.")
     if skill_id not in session["profile"]["claims"]:
         raise ApiError(409, "Отметь «Знаю» у навыка, чтобы составить тест.")
     if existing := _in_progress_generated(session, role_id, skill_id):
         request.state.session_committed = True
         return existing
-    skill = _skills(request)[skill_id]["name"]
+    skill = public_skills[skill_id]["name"]
     try:
         questions, sources = await run_in_threadpool(
             quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill,
@@ -519,8 +576,7 @@ async def generate_ai_attempt(request: Request) -> dict[str, Any]:
         raise ApiError(502, "Не удалось проверить варианты ответов. Попробуй составить тест ещё раз.") from None
     if not questions:
         raise ApiError(422, "Для этого навыка пока мало учебных материалов для трёх вопросов.")
-    return_to = payload.get("returnTo")
-    if not (isinstance(return_to, str) and _RETURN_TO.fullmatch(return_to)):
+    if return_to != "#/chat" and not (isinstance(return_to, str) and _RETURN_TO.fullmatch(return_to)):
         return_to = "#/skills"
     material_id = f"practice-{uuid.uuid4().hex}"
     bank = {
@@ -554,6 +610,83 @@ async def generate_ai_attempt(request: Request) -> dict[str, Any]:
 async def get_attempt(request: Request, attempt_id: str) -> dict[str, Any]:
     session = _session(request)
     return model.public_attempt(session, _owned_attempt(session, attempt_id))
+
+
+def _active_jobs(request: Request) -> list[dict]:
+    return [
+        job for job in request.app.state.live_jobs.values()
+        if job["status"] == "active" and job.get("mode") == "live" and not job_is_stale(job)
+    ]
+
+
+@router.get("/statistics")
+async def get_statistics(request: Request) -> dict[str, Any]:
+    from . import assistant_market
+
+    return await run_in_threadpool(assistant_market.statistics, _session(request), _active_jobs(request))
+
+
+@router.post("/assistant")
+async def chat_assistant(request: Request) -> dict[str, Any]:
+    from . import assistant_market
+
+    payload = await read_body(request)
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip() or len(message) > 1600:
+        raise ApiError(400, "Введи сообщение до 1600 символов.")
+    message = message.strip()
+    normalized = knowledge_market.key(message)
+    session = _session(request)
+    kind = knowledge_market.intent(normalized)
+    if kind == "quiz" or re.match(r"^(?:давай\s+|хочу\s+)?(?:тест|квиз)\s+(?:по|на)\s+", normalized):
+        identifier = knowledge_market.skill_for(normalized, request.app.state.market_skills.skills)
+        if not identifier:
+            return {"answer": "Укажи название навыка. Например: «Составь тест по Python».", "answerMode": "data"}
+        try:
+            attempt = await _generate_ai_attempt(request, identifier, "#/chat", from_chat=True)
+        except ApiError as error:
+            return {"answer": error.message, "answerMode": "data", "skillId": identifier}
+        return {"answer": "Ответь на три вопроса, чтобы подтвердить навык.", "attempt": attempt, "sources": attempt.get("sources", [])}
+
+    market_query = re.search(
+        r"\b(?:сколько\s+(?:зарабатыва\w*|(?:есть\s+)?вакансий)|каки[ея]\s+зарплат\w*"
+        r"|о\s+рынке|статистик\w*|насколько\s+я\s+подхож\w*)\b",
+        normalized,
+    )
+    if market_query:
+        filters = assistant_market.parse_search(message, session["profile"], _regions(request))
+        return await run_in_threadpool(assistant_market.market_answer, session, _active_jobs(request), filters)
+
+    previous = session.get("assistantSearch")
+    follow_up = previous and re.match(r"^(?:а\s+)?(?:только|без|от\s+\d|в\s+|удален|гибрид|офис|любой|все\s+грейды)", normalized)
+    if kind in {"vacancies", "vacancy_search"} or follow_up or re.match(r"^ваканси[ияю]\b", normalized):
+        filters = assistant_market.parse_search(message, session["profile"], _regions(request), previous if follow_up else None)
+        jobs = _active_jobs(request)
+        try:
+            hits = await run_in_threadpool(request.app.state.rag.retrieve_live, message, "vacancy", filters["roleId"], len(jobs))
+        except RagUnavailable:
+            hits = []
+        evidence = {hit.id: hit.score for hit in hits}
+        skill_phrase = re.search(r"\b(?:со?\s+|навыком\s+)([^,;!?]+)", normalized)
+        if skill_phrase:
+            found = knowledge_market.skill_for(skill_phrase[1], request.app.state.market_skills.skills)
+            if found:
+                filters["skillId"] = found
+        elif follow_up and previous.get("skillId"):
+            filters["skillId"] = previous["skillId"]
+        result = await run_in_threadpool(
+            assistant_market.vacancies, session, jobs, filters, evidence, filters.get("skillId"),
+        )
+        if filters["roleId"]:
+            def save_search(latest: dict) -> bool:
+                latest["assistantSearch"] = filters
+                return True
+
+            if request.app.state.store.change(request.state.session_id, save_search):
+                request.state.session_committed = True
+        return result
+
+    return await _answer_knowledge(request, message)
 
 
 @router.put("/attempts/{attempt_id}/answers/{index}")
@@ -761,7 +894,10 @@ async def ask(request: Request) -> dict[str, Any]:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 600:
         raise ApiError(400, "Введи вопрос до 600 символов.")
-    question = question.strip()
+    return await _answer_knowledge(request, question.strip())
+
+
+async def _answer_knowledge(request: Request, question: str) -> dict[str, Any]:
     service = request.app.state.rag
     try:
         if not _settings(request).demo_fixtures:

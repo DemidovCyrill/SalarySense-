@@ -1,0 +1,236 @@
+import { api } from './api.js';
+import { chatPage, profilePage, statisticsPage } from './screens.js';
+import { escape as e, icon } from './ui.js';
+
+const root = document.querySelector('#app');
+const notice = document.querySelector('#notice');
+const storage = 'salarysense-chat-v1';
+const navigation = [['chat','Чат','spark'],['statistics','Статистика','chart'],['profile','Профиль','settings']];
+const state = { data:null, messages:[], draft:'', pending:false, statistics:null, statisticsError:'' };
+let noticeTimer;
+let statsRequest = 0;
+
+try { state.messages = JSON.parse(sessionStorage.getItem(storage) ?? '[]'); } catch { state.messages = []; }
+
+function saveMessages() {
+  try { sessionStorage.setItem(storage, JSON.stringify(state.messages.slice(-60))); } catch { /* storage may be disabled */ }
+}
+
+function pageName() {
+  const hash = location.hash;
+  if (/^#\/(?:statistics|market)$/.test(hash)) return 'statistics';
+  if (/^#\/(?:profile|roles|skills)$/.test(hash)) return 'profile';
+  return 'chat';
+}
+
+function render(focus = '') {
+  if (!state.data) return;
+  const page = pageName();
+  const views = { chat:chatPage, profile:profilePage, statistics:statisticsPage };
+  const role = state.data.roles.find(item => item.id === state.data.profile.roleId);
+  root.innerHTML = `<header class="top">
+    <div class="top-inner"><a class="brand" href="#/chat" aria-label="SalarySense, чат"><img src="/assets/mark.svg" width="32" height="32" alt=""><span>SalarySense</span></a>
+    <nav aria-label="Основное меню">${navigation.map(([id,label,glyph]) => `<a href="#/${id}"${page === id ? ' aria-current="page"' : ''}>${icon(glyph,17)}<span>${label}</span></a>`).join('')}</nav>
+    <a class="role-link" href="#/profile">${e(role?.name ?? 'Выбрать роль')}</a></div>
+  </header><main id="main" class="${page === 'chat' ? 'chat-main' : ''}" tabindex="-1">${views[page](state)}</main>`;
+  if (focus) document.getElementById(focus)?.focus();
+}
+
+function announce(message, error = false) {
+  notice.textContent = message;
+  notice.classList.toggle('notice-error',error);
+  notice.classList.add('visible');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => notice.classList.remove('visible'), 6500);
+}
+
+function setProfile(profile) {
+  state.data.profile = profile;
+  state.statistics = null;
+  state.statisticsError = '';
+}
+
+async function loadStats() {
+  const request = ++statsRequest;
+  state.statisticsError = '';
+  try {
+    const data = await api.statistics();
+    if (request === statsRequest) state.statistics = data;
+  } catch (error) {
+    if (request === statsRequest) state.statisticsError = error.message;
+  }
+  if (pageName() === 'statistics') render();
+}
+
+function afterRoute() {
+  if (!state.data || location.hash === '#main') return;
+  render();
+  if (pageName() === 'statistics' && !state.statistics) void loadStats();
+}
+
+function pushMessage(payload) {
+  const message = {id:crypto.randomUUID(), ...payload};
+  state.messages.push(message);
+  saveMessages();
+  return message;
+}
+
+async function chat(message, retryId = '') {
+  const text = message.trim();
+  if (!text || state.pending) return;
+  if (retryId) state.messages = state.messages.filter(item => item.id !== retryId);
+  else pushMessage({user:text});
+  state.pending = true;
+  state.draft = '';
+  render();
+  document.querySelector('.thinking')?.scrollIntoView({block:'end'});
+  let response;
+  try { response = pushMessage(await api.assistant(text)); }
+  catch (error) { response = pushMessage({error:error.message, query:text}); }
+  finally { state.pending = false; }
+  if (pageName() === 'chat') render('message-' + response.id);
+}
+
+async function startTest(skillId) {
+  if (!skillId || state.pending) return;
+  if (pageName() !== 'chat') location.hash = '#/chat';
+  state.pending = true;
+  render();
+  let response;
+  try {
+    const attempt = await api.generateAttempt(skillId,'#/chat');
+    response = state.messages.find(item => item.attempt?.id === attempt.id);
+    if (!response) response = pushMessage({answer:'Проверка навыка',attempt,sources:attempt.sources});
+  } catch (error) { response = pushMessage({answer:error.message,answerMode:'data'}); }
+  finally { state.pending = false; }
+  if (pageName() === 'chat') render('message-' + response.id);
+}
+
+async function submitQuiz(form) {
+  if (state.pending) return;
+  const message = state.messages.find(item => item.id === form.dataset.message);
+  if (!message?.attempt) return;
+  const index = Number(form.dataset.index);
+  const option = new FormData(form).get('option');
+  if (index >= 0 && option === null) return;
+  state.pending = true;
+  message.quizError = '';
+  message.selected = option === null ? null : Number(option);
+  render();
+  try {
+    if (index >= 0) message.attempt = await api.answer(message.attempt.id,index,Number(option));
+    if (Object.keys(message.attempt.answers).length === message.attempt.questions.length) {
+      const completed = await api.finish(message.attempt.id);
+      message.attempt = completed.attempt ?? {...message.attempt,result:completed.result};
+      setProfile(completed.profile);
+    }
+    message.selected = null;
+  } catch (error) { message.quizError = error.message; }
+  finally {
+    state.pending = false;
+    saveMessages();
+    if (pageName() === 'chat') {
+      render('message-' + message.id);
+      document.querySelector(`#message-${message.id} input`)?.focus();
+    }
+  }
+}
+
+async function changeProfile(action, success) {
+  if (state.pending) return;
+  state.pending = true;
+  document.querySelectorAll('main button').forEach(button => { button.disabled = true; });
+  try {
+    setProfile(await action());
+    announce(success);
+  } catch (error) { announce(error.message,true); }
+  finally { state.pending = false; render(); }
+}
+
+root.addEventListener('input', event => {
+  if (event.target.id === 'chat-message') state.draft = event.target.value;
+});
+root.addEventListener('keydown', event => {
+  if (event.target.id === 'chat-message' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    event.target.form.requestSubmit();
+  }
+});
+root.addEventListener('submit', event => {
+  const form = event.target;
+  event.preventDefault();
+  const data = new FormData(form);
+  if (form.id === 'chat-form') void chat(String(data.get('message')));
+  if (form.classList.contains('quiz-form')) void submitQuiz(form);
+  if (form.id === 'profile-form') {
+    const experienceMonths = data.get('experienceMonths');
+    const input = {
+      roleId:data.get('roleId') || null, region:data.get('region'), format:data.get('format'),
+      experienceMonths:experienceMonths === '' ? null : Number(experienceMonths), experienceText:data.get('experienceText'),
+    };
+    void changeProfile(() => api.saveProfile(input),'Профиль сохранён');
+  }
+  if (form.id === 'upload-form') {
+    const file = data.get('file');
+    if (file?.size) {
+      if (file.size > 5 * 1024 * 1024) { announce('Выберите файл до 5 МБ.',true); return; }
+      announce('Разбираем резюме на этом компьютере…');
+      void changeProfile(() => api.uploadResume(file.name,file),'Резюме обработано. Данные в профиле.');
+    }
+  }
+  if (form.id === 'paste-form') {
+    const text = String(data.get('resumeText')).trim();
+    if (text) {
+      announce('Разбираем резюме на этом компьютере…');
+      void changeProfile(() => api.uploadResume('resume.txt',new Blob([text])),'Данные добавлены в профиль');
+    }
+  }
+  if (form.id === 'skill-form') void changeProfile(() => api.saveProfile({addSkill:data.get('skill')}),'Навык добавлен');
+});
+
+root.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (!button || state.pending) return;
+  const {action,value} = button.dataset;
+  const message = state.messages.find(item => item.id === value);
+  if (action === 'prompt') void chat(value);
+  if (action === 'retry-chat' && message) void chat(message.query,value);
+  if (action === 'test' || action === 'retry-test') void startTest(message?.attempt?.skillId ?? value);
+  if (action === 'reload-stats') void loadStats();
+  if (action === 'claim' || action === 'unclaim') void changeProfile(
+    () => api.saveProfile({claim:{id:value,known:action === 'claim'}}),'Навыки обновлены',
+  );
+  if (action === 'remove-skill') void changeProfile(() => api.saveProfile({removeSkill:value}),'Навык удалён');
+  if (action === 'delete-resume' && window.confirm('Удалить данные, добавленные из резюме?')) {
+    void changeProfile(() => api.deleteResume(),'Резюме удалено');
+  }
+  if (action === 'confirm-delete' && window.confirm('Удалить данные профиля и историю чата?')) {
+    void changeProfile(async () => {
+      const profile = await api.deleteProfile();
+      state.messages = [];
+      saveMessages();
+      return profile;
+    },'Профиль удалён');
+  }
+});
+
+document.querySelector('.skip')?.addEventListener('click', event => {
+  event.preventDefault();
+  document.querySelector('#main')?.focus();
+});
+window.addEventListener('hashchange',afterRoute);
+
+async function init() {
+  try {
+    state.data = await api.bootstrap();
+    if (!['#/chat','#/statistics','#/profile'].includes(location.hash)) {
+      history.replaceState(null,'','#/' + pageName());
+    }
+    afterRoute();
+  } catch (error) {
+    root.innerHTML = `<main id="main" class="initial" tabindex="-1"><h1>SalarySense недоступен</h1><p>${e(error.message)}</p><button class="button primary" type="button">Повторить</button></main>`;
+    root.querySelector('button').addEventListener('click',init,{once:true});
+  }
+}
+
+void init();

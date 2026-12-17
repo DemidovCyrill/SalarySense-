@@ -28,7 +28,9 @@ from .vacancy_description import (
     SkillMentions,
     fetch_description,
     plain_description,
+    redact_contacts,
 )
+from .vacancy_evidence import EVIDENCE_VERSION, listing_evidence
 
 API_URL = "http://opendata.trudvsem.ru/api/v1/vacancies"
 SOURCE = "Работа России"
@@ -210,13 +212,16 @@ def _normalize(entry: dict, source: dict) -> dict | None:
     region = entry.get("region")
     employer = _text(company.get("name"), 200) if isinstance(company, dict) else ""
     region_name = _text(region.get("name"), 100) if isinstance(region, dict) else ""
-    segments = [
-        plain_description(value) for field in ("duty", "requirements", "qualification")
-        if isinstance(value := entry.get(field), str) and value.strip()
-    ]
-    description = "\n\n".join(dict.fromkeys(segments))
-    description = re.sub(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}", "[контакт скрыт]", description, flags=re.I)
-    description = re.sub(r"(?<!\d)(?:\+7|8)(?:[\s().-]*\d){10}(?!\d)", "[контакт скрыт]", description)
+    requirement = entry.get("requirement")
+    requirement = requirement if isinstance(requirement, dict) else {}
+    experience = requirement.get("experience")
+    if type(experience) is int:
+        experience = str(experience)
+    experience = redact_contacts(_text(experience, 80))
+    requirements = _join_description(
+        entry.get("requirements"), entry.get("qualification"), requirement.get("qualification")
+    )
+    description = "\n\n".join(dict.fromkeys(filter(None, (_join_description(entry.get("duty")), requirements))))
     skills = entry.get("skills")
     tags = []
     if isinstance(skills, list):
@@ -244,7 +249,30 @@ def _normalize(entry: dict, source: dict) -> dict | None:
         "requirements": [],
         **({"listedSkills": list(dict.fromkeys(tags))} if tags else {}),
         **({"description": description} if description else {}),
+        **({"sourceRequirementText": requirements} if requirements else {}),
+        **({"sourceExperience": experience} if experience else {}),
     }
+
+
+def _join_description(*values: object) -> str:
+    parts = (
+        redact_contacts(plain_description(value))
+        for value in values if isinstance(value, str) and value.strip()
+    )
+    return "\n\n".join(dict.fromkeys(part for part in parts if part))
+
+
+def _enrich_local(job: dict, matcher: SkillMentions) -> None:
+    body = job.get("description", "")
+    experience = job.get("sourceExperience", "")
+    if body or experience:
+        job.update(listing_evidence(
+            body,
+            matcher,
+            job.get("listedSkills", []),
+            requirements=job.get("sourceRequirementText", ""),
+            structured_experience=experience,
+        ))
 
 
 def _fetch_page(term: str, offset: int) -> list[dict]:
@@ -320,8 +348,7 @@ def refresh(path: Path, pages: int) -> int:
         skill for job in jobs.values() for skill in job.get("listedSkills", [])
     )
     for job in jobs.values():
-        if job.get("description"):
-            job["descriptionSkills"] = matcher.find(job["description"], job.get("listedSkills", []))
+        _enrich_local(job, matcher)
     return _update_source(path, source, jobs)
 
 
@@ -428,25 +455,26 @@ def _fetch_habr(term: str, page: int | None = None, specialty: int | None = None
         ) from error
 
 
-def enrich_habr_jobs(jobs: dict, limit: int) -> None:
+def enrich_habr_jobs(jobs: dict, limit: int) -> int:
     if not limit:
-        return
+        return 0
     mentions = SkillMentions(label for job in jobs.values() for label in job.get("listedSkills", []))
     groups: dict[str, list] = {}
     for job in jobs.values():
-        if "descriptionSkills" not in job:
+        if job.get("listingEvidenceVersion") != EVIDENCE_VERSION:
             groups.setdefault(job["roleId"], []).append(job)
     queue = [job for group in zip_longest(*groups.values()) for job in group if job][:limit]
 
-    def enrich(job: dict) -> None:
+    def enrich(job: dict) -> bool:
         try:
             body = fetch_description(job["url"])
         except DescriptionUnavailable:
-            return
-        job["descriptionSkills"] = mentions.find(body, job.get("listedSkills", []))
+            return False
+        job.update(listing_evidence(body, mentions, job.get("listedSkills", [])))
+        return True
 
     with ThreadPoolExecutor(max_workers=3) as workers:
-        list(workers.map(enrich, queue))
+        return len(queue) - sum(workers.map(enrich, queue))
 
 
 def refresh_habr(path: Path, detail_limit: int = 0, pages: int = 1) -> int:
@@ -489,10 +517,35 @@ def refresh_habr(path: Path, detail_limit: int = 0, pages: int = 1) -> int:
     if old_source and old_source["date"] == source["date"]:
         for job in jobs.values():
             old = old_jobs.get(job["id"], {})
-            if old.get("published") == job["published"] and "descriptionSkills" in old:
-                job["descriptionSkills"] = old["descriptionSkills"]
-    enrich_habr_jobs(jobs, detail_limit)
+            if old.get("published") == job["published"]:
+                for field in (
+                    "descriptionSkills", "requirementSkills", "requirementText",
+                    "experience", "listingEvidenceVersion",
+                ):
+                    if field in old:
+                        job[field] = old[field]
+    if failures := enrich_habr_jobs(jobs, detail_limit):
+        source["failedDetails"] = failures
     return _update_source(path, source, jobs)
+
+
+def enrich_snapshot(path: Path, detail_limit: int, selected: tuple[str, ...]) -> int:
+    source, jobs = load_snapshot(path)
+    if not source or not jobs:
+        raise FeedError("Не найден локальный снимок вакансий для повторного извлечения.")
+    if "trudvsem" in selected:
+        matcher = SkillMentions(
+            label for job in jobs.values() for label in job.get("listedSkills", [])
+        )
+        for job in jobs.values():
+            if job["source"] == SOURCE:
+                _enrich_local(job, matcher)
+    if "habr" in selected and detail_limit:
+        habr = {identifier: job for identifier, job in jobs.items() if job["source"] == HABR_SOURCE}
+        failures = enrich_habr_jobs(habr, detail_limit)
+        if failures:
+            print(f"Хабр Карьера: недоступно оригиналов вакансий: {failures}.", file=sys.stderr)
+    return _save_snapshot(path, source, jobs)
 
 
 def _update_source(path: Path, source: dict, jobs: dict) -> int:
@@ -574,7 +627,11 @@ def main() -> int:
     parser.add_argument("--source", choices=("all", "habr", "trudvsem"), default="all")
     parser.add_argument(
         "--detail-limit", type=int, default=150, metavar="0..200",
-        help="сколько оригиналов Хабр Карьеры проверить на упоминания навыков",
+        help="сколько оригиналов Хабр Карьеры проверить на навыки, требования и опыт",
+    )
+    parser.add_argument(
+        "--enrich-cached", action="store_true",
+        help="повторно извлечь сведения для записей снимка без обновления дат и поисковых запросов",
     )
     parser.add_argument(
         "--pages",
@@ -595,7 +652,15 @@ def main() -> int:
         "habr": (refresh_habr, (path, args.detail_limit, args.habr_pages)),
         "trudvsem": (refresh, (path, args.pages)),
     }
-    selected = refreshers if args.source == "all" else (args.source,)
+    selected = tuple(refreshers) if args.source == "all" else (args.source,)
+    if args.enrich_cached:
+        try:
+            count = enrich_snapshot(path, args.detail_limit, selected)
+        except (FeedError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(f"Вакансий в снимке: {count}. Файл: {path}")
+        return 0
     count = None
     for identifier in selected:
         load, arguments = refreshers[identifier]

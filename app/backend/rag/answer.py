@@ -216,7 +216,9 @@ class RagService:
     def public_practice(self) -> tuple[Document, ...]:
         return practice_documents(self.corpus) if self._live_jobs is not None else ()
 
-    def retrieve_live(self, question: str, kind: str | None = None, subject: str | None = None) -> list[Hit]:
+    def retrieve_live(
+        self, question: str, kind: str | None = None, subject: str | None = None, limit: int | None = None,
+    ) -> list[Hit]:
         index = self.index
         if self._live_jobs is not None:
             today = datetime.now(UTC).date()
@@ -225,7 +227,7 @@ class RagService:
                     supplemental = market_documents(self._live_jobs, self._snapshot_version)
                     self._live_index = today, BM25Index([*index.documents, *supplemental, *self.public_practice])
                 _, index = self._live_index
-        limit = self.settings.rag_top_k
+        limit = limit or self.settings.rag_top_k
         if kind is None:
             definition = re.match(
                 r"^(?:объясни(?:те)?[\s,:]+)?что\s+(?:такое|значит|означает)\s+(.+)", question, re.I
