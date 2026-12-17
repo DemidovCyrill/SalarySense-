@@ -190,6 +190,12 @@ async function changeProfile(action, success) {
 root.addEventListener('input', event => {
   if (event.target.id === 'chat-message') state.draft = event.target.value;
 });
+root.addEventListener('change', event => {
+  const input = event.target;
+  if (input.matches('#upload-form input[type=file]')) {
+    input.form.querySelector('.filename').textContent = input.files[0]?.name || 'Выберите файл';
+  }
+});
 root.addEventListener('keydown', event => {
   if (event.target.id === 'chat-message' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
