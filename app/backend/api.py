@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, knowledge_market, model, resume
+from . import assistant_market, catalog, knowledge_market, model, resume
 from .errors import ApiError
 from .level_criteria import for_role as calculated_criteria
 from .rag import quiz
@@ -629,34 +629,88 @@ async def get_statistics(request: Request) -> dict[str, Any]:
 
 @router.post("/assistant")
 async def chat_assistant(request: Request) -> dict[str, Any]:
-    from . import assistant_market
-
     payload = await read_body(request)
     message = payload.get("message")
     if not isinstance(message, str) or not message.strip() or len(message) > 1600:
         raise ApiError(400, "Введи сообщение до 1600 символов.")
     message = message.strip()
-    normalized = knowledge_market.key(message)
+    session = _session(request)
     raw_history = payload.get("history")
-    history = [
+    legacy_history = [
         {"role": item["role"], "content": item["text"].strip()[:600]}
         for item in raw_history[-6:]
         if isinstance(item, dict) and item.get("role") in ("user", "assistant")
         and isinstance(item.get("text"), str) and item["text"].strip()
     ] if isinstance(raw_history, list) else []
+    history = session.get("assistantHistory") or legacy_history
+    result, memory = await _assistant_reply(request, message, history)
+
+    def remember(latest: dict) -> dict:
+        latest.update(memory)
+        latest["assistantHistory"] = [
+            *latest.get("assistantHistory", legacy_history),
+            {"role": "user", "content": message[:800]},
+            {"role": "assistant", "content": _assistant_summary(result)},
+        ][-16:]
+        return result
+
+    if request.state.session_new:
+        remember(session)
+    elif request.app.state.store.change(request.state.session_id, remember) is not None:
+        request.state.session_committed = True
+    return result
+
+
+def _assistant_summary(result: dict) -> str:
+    text = result["answer"]
+    cards = result.get("vacancies", [])
+    if cards:
+        text += "\n" + "\n".join(
+            f"{number}. {card['title']} · {card['company']}" for number, card in enumerate(cards, 1)
+        )
+    return text[:800]
+
+
+async def _assistant_reply(
+    request: Request, message: str, history: list[dict[str, str]],
+) -> tuple[dict, dict]:
     session = _session(request)
+    normalized = knowledge_market.key(message)
     kind = knowledge_market.intent(normalized)
-    if kind == "quiz" or re.match(r"^(?:давай\s+|хочу\s+)?(?:тест|квиз)\s+(?:по|на)\s+", normalized):
-        identifier = knowledge_market.skill_for(normalized, request.app.state.market_skills.skills)
+    quiz_request = (kind == "quiz" and re.search(r"\b(?:тест\w*|квиз\w*)\b", normalized)) or re.search(
+        r"^(?:(?:а\s+)?теперь\s+|давай\s+|хочу\s+)?(?:тест|квиз)\s+(?:по|на)\s+", normalized,
+    )
+    if quiz_request:
+        skills = _skills(request)
+        identifier = knowledge_market.skill_for(normalized, skills)
+        if not identifier and re.search(r"\b(?:по нему|по ней|по этому навыку)\b", normalized):
+            topic = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
+            identifier = knowledge_market.skill_for(knowledge_market.key(topic), skills)
         if not identifier:
-            return {"answer": "Укажи название навыка. Например: «Составь тест по Python».", "answerMode": "data"}
+            return {"answer": "Укажи название навыка. Например: «Составь тест по Python».", "answerMode": "data"}, {}
         try:
             attempt = await _generate_ai_attempt(request, identifier, "#/chat", from_chat=True)
         except ApiError as error:
-            return {"answer": error.message, "answerMode": "data", "skillId": identifier}
-        return {"answer": "Ответь на три вопроса, чтобы подтвердить навык.", "attempt": attempt, "sources": attempt.get("sources", [])}
+            return {"answer": error.message, "answerMode": "data", "skillId": identifier}, {}
+        return {
+            "answer": f"Ответь на три вопроса по навыку «{skills[identifier]['name']}».",
+            "answerMode": "rag", "attempt": attempt, "sources": attempt.get("sources", []),
+        }, {}
+
+    reference = assistant_market.vacancy_reference(normalized, session)
+    if reference is not None:
+        result, job_id = assistant_market.referenced_vacancy(reference, normalized, session, _active_jobs(request))
+        return result, {"assistantFocus": job_id} if job_id else {}
 
     previous = session.get("assistantSearch")
+    archive = request.app.state.vacancy_archive
+    if archive.requested(normalized):
+        role_id = (previous or {}).get("roleId") or session["profile"]["roleId"]
+        result = await run_in_threadpool(
+            archive.answer, message, role_id, request.app.state.rag, history,
+        )
+        return result, {}
+
     market_query = re.search(
         r"\b(?:сколько\s+(?:зарабатыва\w*|(?:есть\s+)?вакансий)|каки[ея]\s+зарплат\w*"
         r"|о\s+рынке|статистик\w*|насколько\s+я\s+подхож\w*)\b",
@@ -665,17 +719,21 @@ async def chat_assistant(request: Request) -> dict[str, Any]:
     if market_query:
         inherited = previous if re.match(r"^а\s+|^и\s+", normalized) else None
         filters = assistant_market.parse_search(message, session["profile"], _regions(request), inherited)
-        return await run_in_threadpool(assistant_market.market_answer, session, _active_jobs(request), filters)
+        result = await run_in_threadpool(assistant_market.market_answer, session, _active_jobs(request), filters)
+        return result, {}
 
     more = re.fullmatch(r"(?:а\s+)?(?:(?:покажи|найди)\s+)?еще(?:\s+вакансии)?[!.?]*", normalized)
-    follow_up = previous and (more or re.match(
-        r"^(?:а\s+)?(?:только|без|от\s+\d|[вс]\s+|со\s+|удален|гибрид|офис|любой|все\s+грейды"
-        r"|junior\b|middle\b|senior\b|джун\b|мидл\b|сеньор\b)", normalized,
-    ))
+    filter_command = re.match(
+        r"^(?:а\s+)?(?:только|без\s+(?:опыта|фильтра)|от\s+\d|удален|гибрид|офис|любой\s+|любая\s+зарплата"
+        r"|все\s+грейды|junior\b|middle\b|senior\b|джун\b|мидл\b|сеньор\b)", normalized,
+    )
+    follow_up = previous and (more or filter_command or assistant_market.is_filter_fragment(normalized, _regions(request), _skills(request)))
     if kind in {"vacancies", "vacancy_search"} or follow_up or re.match(r"^ваканси[ияю]\b", normalized):
-        filters = assistant_market.parse_search(message, session["profile"], _regions(request), previous if follow_up else None)
+        filters = assistant_market.parse_search(
+            message, session["profile"], _regions(request), previous if follow_up else None,
+        )
         filters["offset"] = previous.get("offset", 0) + 8 if more and previous else 0
-        filters["query"] = previous.get("query", message) if more and previous else message
+        filters["query"] = previous.get("query", message) if follow_up else message
         jobs = _active_jobs(request)
         try:
             hits = await run_in_threadpool(
@@ -694,16 +752,15 @@ async def chat_assistant(request: Request) -> dict[str, Any]:
         result = await run_in_threadpool(
             assistant_market.vacancies, session, jobs, filters, evidence, filters.get("skillId"),
         )
+        memory = {}
         if filters["roleId"]:
-            def save_search(latest: dict) -> bool:
-                latest["assistantSearch"] = filters
-                return True
+            memory["assistantSearch"] = filters
+            if result["vacancies"] or not more:
+                memory["assistantResults"] = [card["id"] for card in result["vacancies"]]
+                memory["assistantFocus"] = None
+        return result, memory
 
-            if request.app.state.store.change(request.state.session_id, save_search):
-                request.state.session_committed = True
-        return result
-
-    return await _answer_knowledge(request, message, history)
+    return await _answer_knowledge(request, message, history), {}
 
 
 @router.put("/attempts/{attempt_id}/answers/{index}")

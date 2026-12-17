@@ -23,6 +23,7 @@ from .market_skills import MarketSkills
 from .rag.answer import RagService
 from .security import SessionService, same_origin
 from .store import SessionStore
+from .vacancy_archive import VacancyArchive
 from .vacancy_feed import is_stale, job_is_stale, load_snapshot
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ def create_app(settings: Settings | None = None, *, rag: RagService | None = Non
     app.state.store = SessionStore(settings.database_path)
     app.state.sessions = SessionService(settings, app.state.store)
     app.state.vacancy_source, app.state.live_jobs = load_snapshot(settings.vacancy_snapshot_path)
+    app.state.vacancy_archive = VacancyArchive(settings.vacancy_archive_path)
     source = app.state.vacancy_source
     live_jobs = app.state.live_jobs
     for job in live_jobs.values():

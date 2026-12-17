@@ -60,6 +60,7 @@ class Settings:
     port: int = 8000
     database_path: Path = field(default_factory=lambda: ROOT / "var" / "salarysense.sqlite3")
     vacancy_snapshot_path: Path = field(default_factory=lambda: ROOT / "var" / "vacancies.json")
+    vacancy_archive_path: Path = field(default_factory=lambda: ROOT / "var" / "vacancy-archive.sqlite3")
     static_dir: Path = field(default_factory=lambda: ROOT / "app" / "frontend" / "public")
     data_dir: Path = field(default_factory=lambda: ROOT / "app" / "backend" / "data")
     benchmark_dir: Path = field(default_factory=lambda: ROOT / "benchmark")
@@ -100,6 +101,9 @@ class Settings:
             ),
             vacancy_snapshot_path=Path(
                 os.environ.get("SALARYSENSE_VACANCIES", str(ROOT / "var" / "vacancies.json"))
+            ),
+            vacancy_archive_path=Path(
+                os.environ.get("SALARYSENSE_VACANCY_ARCHIVE", str(ROOT / "var" / "vacancy-archive.sqlite3"))
             ),
             secure_cookies=_env_bool("SALARYSENSE_SECURE_COOKIES", False),
             editor_available=_env_bool("SALARYSENSE_EDITOR", False),

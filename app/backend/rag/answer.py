@@ -271,6 +271,14 @@ class RagService:
         ])
         return {"answer": reply.text, "sources": [], "answerMode": "model"}
 
+    def answer_from_evidence(
+        self, question: str, hits: list[Hit], *, history: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any] | None:
+        trace = self._answer_from_hits(question, hits, history=history, minimum_score=0)
+        if trace.refused:
+            return None
+        return {"answer": trace.text, "sources": trace.sources, "answerMode": "rag"}
+
     def answer_from_data(
         self, question: str, result: dict[str, Any], *, intent: str
     ) -> dict[str, Any]:
@@ -358,8 +366,10 @@ class RagService:
 
     def _answer_from_hits(
         self, question: str, hits: list[Hit], *, history: list[dict[str, str]] | None = None,
+        minimum_score: float | None = None,
     ) -> RagAnswer:
-        if not hits or hits[0].score < self.settings.rag_min_score:
+        threshold = self.settings.rag_min_score if minimum_score is None else minimum_score
+        if not hits or hits[0].score < threshold:
             return RagAnswer(text=REFUSAL, sources=[], hits=hits, refused=True)
 
         client = self.client()

@@ -32,6 +32,7 @@ def settings(tmp_path: Path) -> Settings:
     return Settings(
         database_path=tmp_path / "salarysense.sqlite3",
         vacancy_snapshot_path=tmp_path / "vacancies.json",
+        vacancy_archive_path=tmp_path / "vacancy-archive.sqlite3",
         static_dir=tmp_path / "no-static",
         llm_api_key="test-key",
         llm_model="fake/model",

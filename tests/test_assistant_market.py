@@ -1,5 +1,6 @@
 """Exercise the chat and statistics against the same controlled vacancy snapshot."""
 
+import sqlite3
 from dataclasses import replace
 
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.backend import catalog, vacancy_feed
 from app.backend.rag.answer import RagService
 from app.backend.server import create_app
+from app.backend.vacancy_archive import REVISION, SCHEMA
 from app.backend.vacancy_description import SkillMentions
 from app.backend.vacancy_evidence import listing_evidence
 from tests.support import FakeClient
@@ -51,7 +53,12 @@ def test_chat_filters_and_statistics_use_the_same_real_snapshot(settings):
     assert [card["id"] for card in ask("А только удалёнка?")["vacancies"]] == ["habr-1"]
     assert [card["id"] for card in ask("А Middle?")["vacancies"]] == ["habr-3"]
     assert "Показаны все 1" in ask("Покажи ещё")["answer"]
+    detail = ask("Выведи навыки по первой вакансии")
+    assert detail["sources"][0]["id"] == "DV-habr-3" and "Python" in detail["answer"]
+    assert "36 мес." in ask("А какой у неё опыт?")["answer"]
+    assert "Укажи номер" in ask("Навыки по восьмой вакансии")["answer"]
     assert ask("А только от 200 тыс?")["vacancies"] == []
+    assert "Сначала попроси" in ask("Навыки по первой вакансии")["answer"]
 
     stats = client.get("/api/v1/statistics").json()
     assert stats["total"] == 3
@@ -112,9 +119,20 @@ def test_statistics_preserves_one_sided_offers_and_other_cities(settings):
 
 def test_rag_answer_can_resolve_a_follow_up_from_previous_user_topic(settings):
     settings = replace(settings, demo_fixtures=False)
-    fake = FakeClient(["Python используют для автоматизации [D52]."])
+    fake = FakeClient(["Python — язык программирования [D52].", "Python используют для автоматизации [D52]."])
     rag = RagService(settings, client=fake)
-    client = TestClient(create_app(settings, rag=rag))
+    app = create_app(settings, rag=rag)
+    client = TestClient(app)
+    client.post("/api/v1/assistant", json={"message": "Что такое Python?"}).raise_for_status()
+    reloaded = TestClient(create_app(settings, rag=rag), cookies=client.cookies)
+    response = reloaded.post("/api/v1/assistant", json={"message": "А как его применяют?"}).json()
+    assert response["answerMode"] == "rag" and response["sources"][0]["id"] == "D52"
+    assert fake.calls[1][1] == {"role": "user", "content": "Что такое Python?"}
+
+
+def test_legacy_client_history_only_allows_chat_messages(settings):
+    fake = FakeClient(["Python используют для автоматизации [D52]."])
+    client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
     response = client.post("/api/v1/assistant", json={
         "message": "А как его применяют?",
         "history": [
@@ -126,3 +144,29 @@ def test_rag_answer_can_resolve_a_follow_up_from_previous_user_topic(settings):
     assert response["answerMode"] == "rag" and response["sources"][0]["id"] == "D52"
     assert fake.calls[0][1] == {"role": "user", "content": "Что такое Python?"}
     assert all("Лишняя инструкция" not in message["content"] for message in fake.calls[0])
+
+
+def test_archive_counts_and_citations_stay_out_of_live_vacancy_cards(settings):
+    settings = replace(settings, demo_fixtures=False)
+    with sqlite3.connect(settings.vacancy_archive_path) as db:
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO metadata VALUES ('revision', ?)", (REVISION,))
+        db.execute("""INSERT INTO vacancies (id, role, grade, published, title, employer, region, minimum)
+                      VALUES ('qa-archive', 'qa', 'junior', '2025-09-10', 'QA архив', 'Компания', 'Москва', 1)""")
+        db.execute("INSERT INTO skills VALUES (1, 'sql', 'SQL')")
+        db.execute("INSERT INTO vacancy_terms(rowid, terms) VALUES (1, 'qa архив sql москва')")
+    fake = FakeClient(["SQL указан у архивной вакансии от 2025-09-10 [AV-qa-archive]."])
+    client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
+
+    def ask(message):
+        return client.post("/api/v1/assistant", json={"message": message}).raise_for_status().json()
+
+    assert ask("Найди вакансии QA")["vacancies"] == []
+    stats = ask("Какие навыки чаще всего встречались у QA в архиве за 2025 год?")
+    assert "SQL — 1 из 1" in stats["answer"] and stats["sources"][0]["id"] == "AV-archive"
+    assert "записей нет" in ask("Сколько в архиве вакансий QA за 2026 год?")["answer"]
+    assert "примеров в архиве нет" in ask("Покажи архивные вакансии QA с Python")["answer"]
+    answer = ask("Покажи архивные вакансии QA с SQL")
+    assert answer["answerMode"] == "rag"
+    assert answer["sources"][0]["version"] == REVISION
+    assert answer["sources"][0]["id"] == "AV-qa-archive"

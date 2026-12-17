@@ -34,6 +34,77 @@ def vacancy_skills(job: dict) -> dict[str, str]:
     return skills
 
 
+_ORDINALS = ("перв", "втор", "треть", "четверт", "пят", "шест", "седьм", "восьм")
+_VACANCY_REFERENCE = re.compile(
+    rf"\b({'|'.join(_ORDINALS)}|последн|эт|данн)\w*\s+ваканси\w*\b"
+    r"|\bваканси\w*\s*(?:№\s*|номер\s+|#\s*)?(\d{1,3})\b"
+)
+
+
+def vacancy_reference(question: str, session: dict) -> int | str | None:
+    if match := _VACANCY_REFERENCE.search(question):
+        ordinal, number = match.groups()
+        if number:
+            return int(number)
+        if ordinal in _ORDINALS:
+            return _ORDINALS.index(ordinal) + 1
+        return "last" if ordinal == "последн" else "focused"
+    if session.get("assistantFocus") and re.search(r"\b(?:по ней|у нее|в ней|для нее)\b", question):
+        return "focused"
+    return None
+
+
+def referenced_vacancy(reference: int | str, question: str, session: dict, jobs: list[dict]) -> tuple[dict, str | None]:
+    shown = session.get("assistantResults", [])
+    identifier = None
+    if isinstance(reference, int):
+        if 1 <= reference <= len(shown):
+            identifier = shown[reference - 1]
+    elif shown:
+        identifier = (session.get("assistantFocus") or shown[0]) if reference == "focused" else shown[-1]
+    if not identifier:
+        text = f"В последней подборке {len(shown)} карточек. Укажи номер одной из них." if shown else (
+            "Сначала попроси подобрать вакансии, а затем укажи номер карточки."
+        )
+        return knowledge_market.answer(text, answerMode="data"), None
+    job = next((item for item in jobs if item["id"] == identifier), None)
+    if job is None:
+        return knowledge_market.answer("Эта карточка уже вне актуальной выборки. Обнови подборку вакансий.",
+                                       answerMode="data"), None
+
+    skills = vacancy_skills(job)
+    lines = [f"{job['title']} · {job['company']}"]
+    asks_pay = re.search(r"\b(?:зарплат\w*|оплат\w*|платят|оклад\w*|вилк\w*)\b", question)
+    asks_experience = re.search(r"\b(?:опыт\w*|стаж\w*)\b", question)
+    if re.search(r"\b(?:не хватает|не знаю|подтянуть|совпад\w*)\b", question):
+        confirmed = model.confirmed_topics(model.get_evidence(session, job["roleId"]))
+        details = fit(job, skills, session["profile"], confirmed)
+        lines.append("В профиле пока нет: " + ", ".join(details["missing"]) if details["missing"] else (
+            "Все найденные навыки есть в профиле." if skills else "В объявлении не удалось выделить навыки."
+        ))
+    elif re.search(r"\b(?:навык\w*|требован\w*)\b", question) or not (asks_pay or asks_experience):
+        lines.append("Навыки из объявления: " + ", ".join(skills.values()) + "." if skills else
+                     "В объявлении не удалось выделить навыки.")
+    if asks_pay:
+        offer = job.get("salary") or {}
+        lines.append(f"Зарплата по объявлению — {salary_offer_label(offer)}." if offer.get("currency") == "RUB"
+                     and (offer.get("min") or offer.get("max")) else "Сумма зарплаты в рублях не указана.")
+    if asks_experience:
+        experience = job.get("experience") or {}
+        minimum, maximum = experience.get("minMonths"), experience.get("maxMonths")
+        if minimum is not None and maximum is not None and minimum != maximum:
+            lines.append(f"Опыт по объявлению — {minimum}–{maximum} мес.")
+        elif maximum is not None and minimum is None:
+            lines.append(f"Опыт по объявлению — до {maximum} мес.")
+        elif minimum is not None:
+            lines.append(f"Опыт по объявлению — от {minimum} мес." if minimum else "Работодатель принимает без опыта.")
+        else:
+            lines.append("Срок требуемого опыта не указан.")
+    source = {"id": f"DV-{identifier}", "title": job["title"], "url": job["url"],
+              "version": job.get("snapshotVersion")}
+    return knowledge_market.answer("\n\n".join(lines) + f" [{source['id']}]", [source], answerMode="data"), identifier
+
+
 def fit(job: dict, skills: dict[str, str], profile: dict, confirmed: set[str]) -> dict:
     known = set(profile["claims"]) | confirmed
     known.update(skill_id(label) for identifier, label in profile.get("customSkills", {}).items() if identifier in known)
@@ -95,6 +166,19 @@ def parse_search(message: str, profile: dict, regions: list[str], previous: dict
         number = int(pay[1].replace(" ", ""))
         filters["salaryMin"] = number * (1000 if pay[2].startswith(("т", "k", "к")) else 1)
     return filters
+
+
+def is_filter_fragment(question: str, regions: list[str], skills: dict) -> bool:
+    fragment = re.match(r"^(?:а\s+)?(?:[вс]|из|со)\s+([^?!.,]+)[?!.]*$", question)
+    if not fragment:
+        return False
+    words = set(query_terms(fragment[1]))
+    if any(words and words == set(query_terms(region)) for region in regions[1:]):
+        return True
+    identifier = knowledge_market.skill_for(fragment[1], skills)
+    return bool(identifier and any(key(label) == fragment[1].strip() for label in (
+        identifier, skills[identifier]["name"], *skills[identifier].get("aliases", []),
+    )))
 
 
 def cohort(jobs: list[dict], role_id: str | None, region: str, work_format: str) -> list[dict]:
@@ -199,7 +283,7 @@ def vacancies(
     role_id = filters["roleId"]
     role = catalog.get_role(role_id)
     if not role:
-        return {"answer": "Укажи роль в запросе или в профиле. Например: «Найди вакансии Junior QA».", "vacancies": []}
+        return {"answer": "Укажи роль в запросе или в профиле. Например: «Найди вакансии Junior QA».", "vacancies": [], "answerMode": "data"}
     matching = cohort(jobs, role_id, filters["region"], filters["format"])
     confirmed = model.confirmed_topics(model.get_evidence(session, role_id))
     ranked = []
@@ -236,8 +320,8 @@ def vacancies(
     scope = " · ".join(filter(None, (role["name"], filters["level"], filters["region"], filters["format"])))
     if not cards:
         if offset and ranked:
-            return {"answer": f"Показаны все {len(ranked)} вакансий по условиям «{scope}».", "vacancies": []}
-        return {"answer": f"Для условий «{scope}» в актуальном снимке нет вакансий. Можно указать другой регион, грейд или формат.", "vacancies": []}
+            return {"answer": f"Показаны все {len(ranked)} вакансий по условиям «{scope}».", "vacancies": [], "answerMode": "data"}
+        return {"answer": f"Для условий «{scope}» в актуальном снимке нет вакансий. Можно указать другой регион, грейд или формат.", "vacancies": [], "answerMode": "data"}
     selection = f"Показываю {offset + 1}–{offset + len(cards)}." if offset else f"Показываю {len(cards)} с наибольшим совпадением."
     return {
         "answer": f"{scope}. Нашёл вакансий — {len(ranked)}. {selection}",

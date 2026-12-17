@@ -48,7 +48,7 @@ function messageView(message, data, pending) {
     ${message.attempt ? quiz(message, data, pending) : message.skillId && Object.hasOwn(data.profile.claims,message.skillId) ? action('Начать тест','test',message.skillId,'primary') : ''}
     ${message.sources?.length ? `<details class="sources"><summary>Источники (${message.sources.length})</summary><ul>${message.sources.map(source => {
       const url = safeUrl(source.url);
-      const label = e([source.id, source.title].filter(Boolean).join(' · '));
+      const label = e([source.id, source.title, source.id?.startsWith('AV-') ? source.section : ''].filter(Boolean).join(' · '));
       return `<li>${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label}
         ${source.fragment ? `<p>${e(source.fragment)}</p>` : ''}</li>`;
     }).join('')}</ul></details>` : ''}
