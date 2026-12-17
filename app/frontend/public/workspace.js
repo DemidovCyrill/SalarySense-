@@ -13,7 +13,8 @@ let statsRequest = 0;
 
 try {
   state.messages = JSON.parse(sessionStorage.getItem(storage) ?? '[]').map(item => item.waiting
-    ? {id:item.id, query:item.query, error:'Ответ прервался при перезагрузке страницы.'} : item);
+    ? item.skillId ? {id:item.id,skillId:item.skillId,answer:'Генерация прервалась. Можно продолжить тест.'}
+      : {id:item.id, query:item.query, error:'Ответ прервался при перезагрузке страницы.'} : item);
 } catch { state.messages = []; }
 
 function saveMessages() {
@@ -37,7 +38,14 @@ function render(focus = '', scroll = false) {
     stream.innerHTML = chatThread(state);
     if (composer.value !== state.draft) composer.value = state.draft;
     if (scroll || nearEnd) stream.scrollTop = stream.scrollHeight;
-    if (focus && document.activeElement !== composer) document.getElementById(focus)?.focus({preventScroll:true});
+    const target = focus && document.getElementById(focus);
+    if (target) {
+      if (document.activeElement !== composer) target.focus({preventScroll:true});
+      const quiz = target.querySelector('.quiz');
+      if (quiz && (nearEnd || target === stream.querySelector('.thread > :last-child'))) {
+        quiz.scrollIntoView({block:quiz.offsetHeight > stream.clientHeight ? 'start' : 'nearest'});
+      }
+    }
     return;
   }
   const views = { chat:chatPage, profile:profilePage, statistics:statisticsPage };
@@ -95,12 +103,22 @@ function pushMessage(payload) {
   return message;
 }
 
+function showTestPicker() {
+  const message = pushMessage({pickTest:true});
+  render('',true);
+  document.querySelector('#message-' + message.id + ' :is(button,a)')?.focus();
+}
+
 function chat(message, retryId = '') {
   const text = message.trim();
   if (!text) return;
   if (!retryId) {
     pushMessage({user:text});
     state.draft = '';
+    if (/^(?:хочу |давай |дай |составь |пройти )?(?:тест|квиз|проверить навык)[.!?]?$/i.test(text)) {
+      showTestPicker();
+      return;
+    }
   }
   const waiting = {query:text, waiting:outbox.length ? 'queued' : 'active'};
   const response = retryId ? {...waiting,id:retryId} : pushMessage(waiting);
@@ -122,7 +140,10 @@ async function sendMessages() {
     }).slice(-6);
     response.waiting = 'active';
     if (pageName() === 'chat') render();
-    try { Object.assign(response,await api.assistant(response.query,recent)); }
+    try {
+      Object.assign(response,await api.assistant(response.query,recent));
+      if (response.attempt) keepLatestQuiz(response);
+    }
     catch (error) { response.error = error.message; }
     delete response.waiting;
     outbox.shift();
@@ -131,18 +152,26 @@ async function sendMessages() {
   }
 }
 
+function keepLatestQuiz(response) {
+  state.messages = state.messages.filter(item => item === response || item.attempt?.id !== response.attempt.id);
+}
+
 async function startTest(skillId) {
   if (!skillId || state.pending) return;
   if (pageName() !== 'chat') location.hash = '#/chat';
   state.pending = true;
-  render();
-  let response;
+  const response = pushMessage({skillId,waiting:'active'});
+  render('',true);
   try {
     const attempt = await api.generateAttempt(skillId,'#/chat');
-    response = state.messages.find(item => item.attempt?.id === attempt.id);
-    if (!response) response = pushMessage({answer:'Проверка навыка',attempt,sources:attempt.sources});
-  } catch (error) { response = pushMessage({answer:error.message,answerMode:'data'}); }
-  finally { state.pending = false; }
+    Object.assign(response,{attempt,sources:attempt.sources,answerMode:'rag'});
+    keepLatestQuiz(response);
+  } catch (error) { Object.assign(response,{answer:error.message,answerMode:'data'}); }
+  finally {
+    delete response.waiting;
+    state.pending = false;
+    saveMessages();
+  }
   if (pageName() === 'chat') render('message-' + response.id);
 }
 
@@ -212,7 +241,7 @@ root.addEventListener('submit', event => {
     const experienceMonths = data.get('experienceMonths');
     const input = {
       roleId:data.get('roleId') || null, region:data.get('region'), format:data.get('format'),
-      experienceMonths:experienceMonths === '' ? null : Number(experienceMonths), experienceText:data.get('experienceText'),
+      experienceMonths:experienceMonths === '' ? null : Number(experienceMonths),
     };
     void changeProfile(() => api.saveProfile(input),'Профиль сохранён');
   }
@@ -239,6 +268,7 @@ root.addEventListener('click', event => {
   if (!button || state.pending) return;
   const {action,value} = button.dataset;
   const message = state.messages.find(item => item.id === value);
+  if (action === 'pick-test') showTestPicker();
   if (action === 'prompt') {
     const composer = root.querySelector('#chat-message');
     state.draft = value;

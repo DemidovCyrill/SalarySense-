@@ -7,7 +7,7 @@ export const profileLink = '<a class="button secondary" href="#/profile">Отк�
 
 const prompts = [
   ['Найти вакансии', 'Подбери вакансии под мой профиль'],
-  ['Проверить навык', 'Составь тест по '],
+  ['Проверить навык', '', 'pick-test'],
   ['Узнать зарплаты', 'Какие зарплаты предлагают по моей роли?'],
 ];
 
@@ -18,19 +18,26 @@ export function chatThread({ messages, pending, data }) {
 
 export function chatPage(state) {
   return `<div class="chat">
-    <div class="chat-stream">${chatThread(state)}</div>
+    <div class="chat-stream" tabindex="0" role="region" aria-label="История сообщений">${chatThread(state)}</div>
     <div class="composer-wrap"><form class="composer" id="chat-form" aria-label="Сообщение в чат">
       <label class="sr-only" for="chat-message">Ваш вопрос</label>
       <textarea id="chat-message" name="message" rows="2" maxlength="1600" placeholder="Например, найди вакансии аналитика на удалёнке" required>${e(state.draft)}</textarea>
       <button type="submit" class="send" aria-label="Отправить сообщение">Отправить</button>
     </form>
-    <div class="prompts">${prompts.map(([label, prompt]) =>
-      `<button type="button" class="prompt" data-action="prompt" data-value="${e(prompt)}">${label}</button>`
+    <div class="prompts">${prompts.map(([label, prompt, command = 'prompt']) =>
+      `<button type="button" class="prompt" data-action="${command}" data-value="${e(prompt)}">${label}</button>`
     ).join('')}</div></div>
   </div>`;
 }
 
 function messageView(message, data, pending) {
+  if (message.pickTest) {
+    const ids = Object.keys(data.profile.claims).filter(id => data.skills[id]);
+    return `<section class="quiz" id="message-${message.id}" tabindex="-1"><h2>Какой навык проверим?</h2>
+      ${ids.length && data.profile.roleId ? `<div class="test-skills">${ids.map(id => action(data.skills[id].name,'test',id)).join('')}</div>`
+        : `<p>Выберите роль и отметьте знакомые навыки в профиле.</p>${profileLink}`}</section>`;
+  }
+  if (message.waiting && message.skillId) return `<section class="quiz" role="status"><h2>${e(data.skills[message.skillId]?.name)}</h2><p class="thinking">Готовим и проверяем три вопроса…</p></section>`;
   if (message.user) return `<article class="message user"><h2 class="sr-only">Вы</h2><p>${e(message.user)}</p></article>`;
   if (message.waiting) return `<p class="thinking" id="message-${message.id}" role="status">${message.waiting === 'queued' ? 'Ждём предыдущий ответ…' : 'Готовим ответ…'}</p>`;
   if (message.error) return `<article class="message error-message" id="message-${message.id}" tabindex="-1">
@@ -42,7 +49,7 @@ function messageView(message, data, pending) {
     <div class="assistant-name"><h2>SalarySense</h2><span>${e(modes[message.answerMode])}</span></div>
     ${message.answer ? `<p class="message-text">${e(message.answer)}</p>` : ''}
     ${message.vacancies?.length ? `<div class="vacancy-list">${message.vacancies.map(vacancy).join('')}</div>` : ''}
-    ${message.attempt ? quiz(message, data, pending) : message.skillId && Object.hasOwn(data.profile.claims,message.skillId) ? action('Начать тест','test',message.skillId,'primary') : ''}
+    ${message.attempt ? quiz(message, data, pending) : message.skillId ? data.profile.roleId && Object.hasOwn(data.profile.claims,message.skillId) ? action('Начать тест','test',message.skillId,'primary') : profileLink : ''}
     ${message.sources?.length ? `<details class="sources"><summary>Источники (${message.sources.length})</summary><ul>${message.sources.map(source => {
       const url = safeUrl(source.url);
       const label = e([source.id, source.title, source.id?.startsWith('AV-') ? source.section : ''].filter(Boolean).join(' · '));
@@ -76,7 +83,6 @@ function vacancy(job) {
       </div>
       ${job.matchPercent == null ? '' : `<div class="match">
         <strong>${e(job.matchPercent)}%</strong> совпадения
-        <progress aria-label="Совпадение с вакансией" value="${e(job.matchPercent)}" max="100"></progress>
       </div>`}
     </div>
     <p class="terms">${terms.map(e).join(' · ')}</p>
@@ -194,7 +200,6 @@ export function profilePage({ data }) {
   const { profile, roles, regions, formats, directions } = data;
   const role = roles.find(role => role.id === profile.roleId);
   const resume = profile.resume;
-  const experience = profile.experienceText ?? resume?.experienceText ?? '';
   const months = profile.experienceMonths ?? resume?.experienceMonths ?? '';
   return `<div class="inner-page profile">
     <header class="page-heading"><h1>Профиль</h1></header>
@@ -207,7 +212,6 @@ export function profilePage({ data }) {
         }).join('')}</select></label>
         <label>Опыт, месяцев<input name="experienceMonths" type="number" min="0" max="1200" step="1" value="${e(months)}"></label>
         <label>Регион<select name="region">${options(regions,profile.region)}</select></label><label>Формат работы<select name="format">${options(formats,profile.format)}</select></label></div>
-        <label>Опыт работы<textarea name="experienceText" rows="4" maxlength="4000" placeholder="Опишите должности, задачи и проекты">${e(experience)}</textarea></label>
         ${role ? `<p class="role-readiness">${e(role.catalog ?? 'Каталог')}: ${role.skillIds.length} навыков · ${role.criteria ? 'Есть ориентиры' : 'Критерии готовятся'} · ${role.skillIds.some(id => data.quizDraftSkills?.includes(id) || data.checks.some(check => check.roleId === role.id && check.skillId === id)) ? 'Есть темы для проверки' : 'Проверки готовятся'}</p>` : ''}
         <button class="button primary" type="submit">Сохранить профиль</button>
       </form>

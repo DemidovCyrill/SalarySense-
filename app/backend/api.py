@@ -564,17 +564,21 @@ async def _generate_ai_attempt(
         request.state.session_committed = True
         return existing
     skill = public_skills[skill_id]["name"]
-    try:
-        questions, sources = await run_in_threadpool(
-            quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill,
-            _previous_questions(session, skill_id),
-        )
-    except (RagUnavailable, LlmUnavailable):
-        raise ApiError(503, "База знаний или модель временно недоступны.") from None
-    except quiz.RepeatedQuestions:
-        raise ApiError(422, "Не удалось составить новые вопросы по навыку. Попробуй ещё раз.") from None
-    except quiz.QuizDraftError:
-        raise ApiError(502, "Не удалось проверить варианты ответов. Попробуй составить тест ещё раз.") from None
+    for trial in range(2):
+        try:
+            questions, sources = await run_in_threadpool(
+                quiz.generate_verified, request.app.state.rag, role["name"], skill_id, skill,
+                _previous_questions(session, skill_id),
+            )
+            break
+        except (RagUnavailable, LlmUnavailable):
+            raise ApiError(503, "База знаний или модель временно недоступны.") from None
+        except quiz.RepeatedQuestions:
+            raise ApiError(422, "Не удалось составить новые вопросы по навыку. Попробуй ещё раз.") from None
+        except quiz.QuizDraftError:
+            if from_chat and trial == 0:
+                continue
+            raise ApiError(502, "Не удалось проверить варианты ответов. Попробуй составить тест ещё раз.") from None
     if not questions:
         raise ApiError(422, "Для этого навыка пока мало учебных материалов для трёх вопросов.")
     if return_to != "#/chat" and not (isinstance(return_to, str) and _RETURN_TO.fullmatch(return_to)):
@@ -677,8 +681,10 @@ async def _assistant_reply(
     session = _session(request)
     normalized = knowledge_market.key(message)
     kind = knowledge_market.intent(normalized)
-    quiz_request = (kind == "quiz" and re.search(r"\b(?:тест\w*|квиз\w*)\b", normalized)) or re.search(
-        r"^(?:(?:а\s+)?теперь\s+|давай\s+|хочу\s+)?(?:тест|квиз)\s+(?:по|на)\s+", normalized,
+    quiz_request = (kind == "quiz" and re.search(r"\b(?:тест|квиз|вопросы|вопроса)\b", normalized)) or re.search(
+        r"\b(?:пройти|пройду|запусти|начни|пройдем|проведи|сделай|хочу)\s+(?:мне\s+)?(?:тест|квиз)\b"
+        r"|^(?:(?:а\s+)?теперь\s+|давай\s+)?(?:тест|квиз)\b"
+        r"|\b(?:проверь|проверить)\s+(?:меня|мои знания|навык)\b", normalized,
     )
     if quiz_request:
         skills = _skills(request)

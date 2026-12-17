@@ -306,3 +306,25 @@ def test_personal_ai_attempt_is_verified_resumable_and_private(settings):
     assert restarted["sources"][0]["id"] == "D48"
     assert "Сравнить два похожих способа" in fake.calls[-2][1]["content"]
     assert generated[0]["text"] in fake.calls[-2][1]["content"]
+
+
+def test_chat_retries_unverified_test_and_resumes_it(settings):
+    settings = replace(settings, demo_fixtures=False)
+    raw = json.dumps([
+        {"text": f"Вопрос {i} по Python", "area": "Исключения",
+         "options": ["Один", "Два", "Три", "Четыре"], "answer": i, "sourceId": "D40"}
+        for i in range(3)
+    ])
+    fake = FakeClient([raw, "[0,-1,2]", raw, "[0,1,2]"])
+    client = TestClient(create_app(settings, rag=RagService(settings, client=fake)))
+    client.patch("/api/v1/profile", json={"roleId": "analyst"})
+    route = "/api/v1/assistant"
+    assert "attempt" not in client.post(route, json={"message": "Проверь меня по Python"}).json()
+    assert not fake.calls
+    client.patch("/api/v1/profile", json={"claim": {"id": "python", "known": True}})
+    attempt = client.post(route, json={"message": "Хочу пройти тест по Python"}).json()["attempt"]
+    assert len(attempt["questions"]) == 3
+    assert all("answer" not in q for q in attempt["questions"])
+    for message in ("Проверь меня по Python", "Дай тест по Python", "Составь вопросы по Python"):
+        assert client.post(route, json={"message": message}).json()["attempt"]["id"] == attempt["id"]
+    assert len(fake.calls) == 4
