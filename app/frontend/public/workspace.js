@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { chatPage, profilePage, statisticsPage } from './screens.js';
+import { chatPage, chatThread, profilePage, statisticsPage } from './screens.js';
 import { escape as e, icon } from './ui.js';
 
 const root = document.querySelector('#app');
@@ -7,10 +7,14 @@ const notice = document.querySelector('#notice');
 const storage = 'salarysense-chat-v1';
 const navigation = [['chat','Чат','spark'],['statistics','Статистика','chart'],['profile','Профиль','settings']];
 const state = { data:null, messages:[], draft:'', pending:false, statistics:null, statisticsError:'' };
+const outbox = [];
 let noticeTimer;
 let statsRequest = 0;
 
-try { state.messages = JSON.parse(sessionStorage.getItem(storage) ?? '[]'); } catch { state.messages = []; }
+try {
+  state.messages = JSON.parse(sessionStorage.getItem(storage) ?? '[]').map(item => item.waiting
+    ? {id:item.id, query:item.query, error:'Ответ прервался при перезагрузке страницы.'} : item);
+} catch { state.messages = []; }
 
 function saveMessages() {
   try { sessionStorage.setItem(storage, JSON.stringify(state.messages.slice(-60))); } catch { /* storage may be disabled */ }
@@ -23,16 +27,31 @@ function pageName() {
   return 'chat';
 }
 
-function render(focus = '') {
+function render(focus = '', scroll = false) {
   if (!state.data) return;
   const page = pageName();
+  const stream = root.querySelector('.chat-stream');
+  if (page === 'chat' && stream) {
+    const composer = root.querySelector('#chat-message');
+    const nearEnd = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 110;
+    stream.innerHTML = chatThread(state);
+    if (composer.value !== state.draft) composer.value = state.draft;
+    if (scroll || nearEnd) stream.scrollTop = stream.scrollHeight;
+    if (focus && document.activeElement !== composer) document.getElementById(focus)?.focus({preventScroll:true});
+    return;
+  }
   const views = { chat:chatPage, profile:profilePage, statistics:statisticsPage };
   const role = state.data.roles.find(item => item.id === state.data.profile.roleId);
+  root.classList.toggle('chat-shell',page === 'chat');
   root.innerHTML = `<header class="top">
     <div class="top-inner"><a class="brand" href="#/chat" aria-label="SalarySense, чат"><img src="/assets/mark.svg" width="32" height="32" alt=""><span>SalarySense</span></a>
     <nav aria-label="Основное меню">${navigation.map(([id,label,glyph]) => `<a href="#/${id}"${page === id ? ' aria-current="page"' : ''}>${icon(glyph,17)}<span>${label}</span></a>`).join('')}</nav>
     <a class="role-link" href="#/profile">${e(role?.name ?? 'Выбрать роль')}</a></div>
   </header><main id="main" class="${page === 'chat' ? 'chat-main' : ''}" tabindex="-1">${views[page](state)}</main>`;
+  if (page === 'chat') {
+    const currentStream = root.querySelector('.chat-stream');
+    currentStream.scrollTop = currentStream.scrollHeight;
+  }
   if (focus) document.getElementById(focus)?.focus();
 }
 
@@ -75,20 +94,40 @@ function pushMessage(payload) {
   return message;
 }
 
-async function chat(message, retryId = '') {
+function chat(message, retryId = '') {
   const text = message.trim();
-  if (!text || state.pending) return;
-  if (retryId) state.messages = state.messages.filter(item => item.id !== retryId);
-  else pushMessage({user:text});
-  state.pending = true;
-  state.draft = '';
-  render();
-  document.querySelector('.thinking')?.scrollIntoView({block:'end'});
-  let response;
-  try { response = pushMessage(await api.assistant(text)); }
-  catch (error) { response = pushMessage({error:error.message, query:text}); }
-  finally { state.pending = false; }
-  if (pageName() === 'chat') render('message-' + response.id);
+  if (!text) return;
+  if (!retryId) {
+    pushMessage({user:text});
+    state.draft = '';
+  }
+  const waiting = {query:text, waiting:outbox.length ? 'queued' : 'active'};
+  const response = retryId ? {...waiting,id:retryId} : pushMessage(waiting);
+  if (retryId) state.messages = state.messages.map(item => item.id === retryId ? response : item);
+  outbox.push(response);
+  saveMessages();
+  render('',true);
+  if (outbox.length === 1) void sendMessages();
+}
+
+async function sendMessages() {
+  while (outbox.length) {
+    const response = outbox[0];
+    const index = state.messages.indexOf(response);
+    const recent = state.messages.slice(0,Math.max(0,index - 1)).flatMap(item => {
+      if (item.user) return [{role:'user',text:item.user.slice(0,600)}];
+      if (item.answer) return [{role:'assistant',text:item.answer.slice(0,600)}];
+      return [];
+    }).slice(-6);
+    response.waiting = 'active';
+    if (pageName() === 'chat') render();
+    try { Object.assign(response,await api.assistant(response.query,recent)); }
+    catch (error) { response.error = error.message; }
+    delete response.waiting;
+    outbox.shift();
+    saveMessages();
+    if (pageName() === 'chat') render('message-' + response.id);
+  }
 }
 
 async function startTest(skillId) {
@@ -219,6 +258,13 @@ document.querySelector('.skip')?.addEventListener('click', event => {
   document.querySelector('#main')?.focus();
 });
 window.addEventListener('hashchange',afterRoute);
+function sizeViewport() {
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  document.documentElement.style.setProperty('--viewport-height',`${height}px`);
+}
+window.visualViewport?.addEventListener('resize',sizeViewport);
+window.addEventListener('resize',sizeViewport);
+sizeViewport();
 
 async function init() {
   try {

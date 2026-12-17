@@ -11,28 +11,31 @@ const prompts = [
   ['chart', 'Изучить рынок', 'Уровни, зарплаты и частые навыки', 'Расскажи о рынке по моей роли'],
 ];
 
-export function chatPage({ messages, draft, pending, data }) {
-  return `<div class="chat">
-    ${messages.length ? `<h1 class="sr-only">Чат</h1><div class="thread">${messages.map(message => messageView(message, data, pending)).join('')}
-      ${pending ? '<p class="thinking" role="status"><span class="loader" aria-hidden="true"></span> Готовим ответ…</p>' : ''}
-    </div>` : `<section class="welcome">
+export function chatThread({ messages, pending, data }) {
+  return messages.length ? `<h1 class="sr-only">Чат</h1><div class="thread" role="log" aria-label="Диалог">${messages.map(message => messageView(message, data, pending)).join('')}</div>` : `<section class="welcome">
       <div class="welcome-icon">${icon('spark',36)}</div>
       <h1>Ваш карьерный помощник</h1>
       <p>Подберите вакансии, проверьте навыки и узнайте, какие зарплаты предлагают работодатели в IT.</p>
       <div class="prompts">${prompts.map(([glyph, title, detail, prompt]) => `<button type="button" class="prompt" data-action="prompt" data-value="${e(prompt)}">
         <span class="prompt-icon">${icon(glyph,20)}</span><strong>${e(title)}</strong><span>${e(detail)}</span>
       </button>`).join('')}</div>
-    </section>`}
+    </section>`;
+}
+
+export function chatPage(state) {
+  return `<div class="chat">
+    <div class="chat-stream">${chatThread(state)}</div>
     <div class="composer-wrap"><form class="composer" id="chat-form" aria-label="Сообщение в чат">
       <label class="sr-only" for="chat-message">Ваш вопрос</label>
-      <textarea id="chat-message" name="message" rows="2" maxlength="1600" placeholder="Напишите ваш вопрос…" required>${e(draft)}</textarea>
-      <button type="submit" class="send" aria-label="Отправить сообщение"${pending ? ' disabled' : ''}>${icon('arrow',21)}</button>
+      <textarea id="chat-message" name="message" rows="2" maxlength="1600" placeholder="Напишите ваш вопрос…" required>${e(state.draft)}</textarea>
+      <button type="submit" class="send" aria-label="Отправить сообщение">${icon('arrow',21)}</button>
     </form><p class="composer-note">Для подбора вакансий укажите роль и навыки в <a href="#/profile">профиле</a>.</p></div>
   </div>`;
 }
 
 function messageView(message, data, pending) {
   if (message.user) return `<article class="message user"><h2 class="sr-only">Вы</h2><p>${e(message.user)}</p></article>`;
+  if (message.waiting) return `<p class="thinking" id="message-${message.id}" role="status"><span class="loader" aria-hidden="true"></span> ${message.waiting === 'queued' ? 'Ждём предыдущий ответ…' : 'Готовим ответ…'}</p>`;
   if (message.error) return `<article class="message error-message" id="message-${message.id}" tabindex="-1">
     <h2>Запрос не выполнен</h2><p>${e(message.error)}</p>
     ${action('Повторить', 'retry-chat', message.id)}
@@ -66,7 +69,7 @@ function vacancy(job) {
     : maxMonths === minMonths ? `${minMonths} мес.` : `от ${minMonths} мес.`;
   return `<section class="vacancy">
     <div class="vacancy-head">
-      <div><h3>${e(job.title)}</h3><p>${[job.company,job.region,job.format,job.levelBasis === 'experience' ? `${job.level} по стажу` : job.level].filter(Boolean).map(e).join(' · ')}</p></div>
+      <div><h3>${e(job.title)}</h3><p>${[job.company,job.regions?.join(', ') || job.region,job.format,job.levelBasis === 'experience' ? `${job.level} по стажу` : job.level].filter(Boolean).map(e).join(' · ')}</p></div>
       ${job.matchPercent == null ? '' : `<span class="pill">${e(job.matchPercent)}% совпадения</span>`}
     </div>
     <p class="pay">${e(pay)}${job.salary?.tax ? ` <small>· ${e(job.salary.tax)}</small>` : ''}</p>
@@ -129,19 +132,38 @@ function statPanels(statistics) {
     <div class="table-wrap" role="region" aria-label="Вакансии, совпадение и зарплаты по уровням" tabindex="0"><table><thead><tr><th scope="col">Уровень</th><th scope="col">Вакансий</th><th scope="col">Среднее совпадение</th><th scope="col">Зарплаты</th></tr></thead>
       <tbody>${statistics.levels.map(row => `<tr><th scope="row">${e(row.level)}</th><td>${row.count}${row.inferred ? `<small>По стажу: ${row.inferred}</small>` : ''}</td>
         <td>${row.averageMatch == null ? '—' : `<strong>${e(row.averageMatch)}%</strong><small>Расчётов: ${row.scored}</small>`}</td>
-        <td>${row.salary ? `<strong>${money(row.salary.median)}</strong><small>${money(row.salary.min)}–${money(row.salary.max)} · объявлений: ${row.salary.count}</small>` : 'Нет данных'}</td></tr>`).join('')}</tbody></table></div>
+        <td>${gradeSalary(row)}</td></tr>`).join('')}</tbody></table></div>
     <div class="mobile-levels">${statistics.levels.map(row => `<section><h3>${e(row.level)}</h3><dl>
       <div><dt>Вакансий</dt><dd>${row.count}${row.inferred ? ` · по стажу: ${row.inferred}` : ''}</dd></div>
       <div><dt>Среднее совпадение</dt><dd>${row.averageMatch == null ? '—' : `${row.averageMatch}% · ${row.scored} в расчёте`}</dd></div>
-      <div><dt>Зарплатные вилки</dt><dd>${row.salary ? `${money(row.salary.min)}–${money(row.salary.max)} · ${row.salary.count} вилок` : 'Нет данных'}</dd></div>
+      <div><dt>Зарплата</dt><dd>${gradeSalary(row)}</dd></div>
     </dl></section>`).join('')}</div>
-    <p class="muted note">Медиана и диапазон отражают опубликованные предложения работодателей.</p>
+    <p class="muted note">Медиана считается по полным вилкам. «От» и «до» показывают опубликованную границу.</p>
   </section>
+  ${publishedSalaries(statistics.salaryOffers ?? [])}
   <section class="panel"><h2>Навыки в объявлениях</h2>
     ${statistics.skills.length ? skillFrequency(statistics.skills.slice(0,16)) + (statistics.skills.length > 16 ?
       `<details class="more-skills"><summary>Остальные навыки (${statistics.skills.length - 16})</summary>${skillFrequency(statistics.skills.slice(16))}</details>` : '') :
       '<p class="muted">В выборке нет данных о навыках.</p>'}
   </section>`;
+}
+
+function gradeSalary({salary,salaryOffers = []}) {
+  if (salary) return `<strong>${money(salary.median)}</strong><small>${money(salary.min)}–${money(salary.max)} · вилок: ${salary.count}</small>`;
+  if (!salaryOffers.length) return 'Нет данных';
+  const amounts = [...new Set(salaryOffers.map(salaryText))];
+  return `<strong>${amounts.slice(0,2).map(e).join(' · ')}</strong><small>Объявлений с суммой: ${salaryOffers.length}</small>`;
+}
+
+function publishedSalaries(offers) {
+  if (!offers.length) return '';
+  const list = rows => `<ul class="published-salary-list">${rows.map(offer => {
+    const url = safeUrl(offer.url);
+    const title = e(offer.title);
+    return `<li>${url ? `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}<strong>${e(salaryText(offer))}</strong></li>`;
+  }).join('')}</ul>`;
+  return `<section class="panel"><h2>Опубликованные предложения</h2><p class="muted">Объявлений с указанной суммой: ${offers.length}</p>
+    ${list(offers.slice(0,5))}${offers.length > 5 ? `<details><summary>Остальные предложения (${offers.length - 5})</summary>${list(offers.slice(5))}</details>` : ''}</section>`;
 }
 
 const skillFrequency = rows => `<ul class="skill-stats">${rows.map(skill => `<li><div><strong>${e(skill.name)}</strong><span>${skill.count} · ${e(skill.percent)}%</span></div>

@@ -67,7 +67,11 @@ ROLE_TERMS = {
         "android developer",
         "kotlin android",
     ),
-    "qa": ("qa", "инженер по тестированию", "тестировщик", "sdet", "test automation engineer"),
+    "qa": (
+        "qa", "aqa", "qaa", "инженер по тестированию", "инженер тестирования", "тестировщик",
+        "по функциональному тестированию", "по нагрузочному тестированию", "отдела комплексного тестирования",
+        "sdet", "test automation engineer", "software tester",
+    ),
     "devops": ("devops", "девопс", "sre", "site reliability engineer"),
     "security": ("информационная безопасность", "информационной безопасности", "security engineer"),
     "analyst": ("аналитик данных", "data analyst"),
@@ -90,6 +94,9 @@ HABR_QUERIES = (
     "Kotlin",
     "iOS",
     "QA",
+    "AQA",
+    "SDET",
+    "Junior QA",
     "тестировщик",
     "DevOps",
     "SRE",
@@ -109,7 +116,8 @@ HABR_SPECIALTIES = {
 LEVEL_TAGS = {value.casefold(): value for value in catalog.LEVELS}
 HABR_TITLE = re.compile(r"Требуется «(.+)»(?: \(([^()]*)\))?")
 HABR_TAG = re.compile(r"[\w][\w ./+#-]{0,43}", re.UNICODE)
-HABR_MONEY = re.compile(r"(?:(от|до) )?(\d[\d ]*)(?: до (\d[\d ]*))? ₽")
+HABR_MONEY = re.compile(r"(?:(от|до)\s+)?(\d(?:[\d ]*\d)?)(?:\s*₽?\s*(?:до|[–—-])\s*(\d(?:[\d ]*\d)?))?\s*₽", re.I)
+HABR_CITY = re.compile(r"([^().,]{1,100}) \(([^().,]{1,50})\)")
 
 REGION_NAMES = {
     "город москва": "Москва",
@@ -353,15 +361,16 @@ def refresh(path: Path, pages: int) -> int:
 
 
 def _habr_salary(raw: str) -> dict | None:
-    if not (match := HABR_MONEY.fullmatch(raw)):
+    if not (match := HABR_MONEY.fullmatch(" ".join(raw.split()))):
         return None
     direction, amount, upper = match.groups()
+    direction = direction.casefold() if direction else None
     number = _amount(amount.replace(" ", ""))
     if number is None:
         return None
     minimum = number if direction != "до" else None
     maximum = _amount(upper.replace(" ", "")) if upper else number if direction != "от" else None
-    if (upper and (maximum is None or maximum < number)) or (upper and direction != "от"):
+    if (upper and (maximum is None or maximum < number)) or (upper and direction == "до"):
         return None
     return {"min": minimum, "max": maximum, "currency": "RUB", "tax": None, "period": None}
 
@@ -396,8 +405,10 @@ def _normalize_habr(item: ElementTree.Element, source: dict, published_role: str
     pay = _text(details, 250).rsplit(", ", 1)[-1]
     description = _text(item.findtext("description"), 3000)
     _, separator, facts = description.partition(f"на вакансию «{title}». ")
-    city = re.match(r"([^().]{1,100}) \(Россия\)\.", facts) if separator else None
-    if city is None:
+    location, _, conditions = facts.partition(". ")
+    cities = HABR_CITY.findall(location) if separator else []
+    regions = list(dict.fromkeys(city.strip() for city, country in cities if country == "Россия"))
+    if not regions:
         return None
     try:
         published = parsedate_to_datetime(item.findtext("pubDate", "")).date().isoformat()
@@ -409,7 +420,8 @@ def _normalize_habr(item: ElementTree.Element, source: dict, published_role: str
         "roleId": role_id,
         "title": title,
         "company": _text(item.findtext("author"), 200),
-        "region": city[1].strip(),
+        "region": regions[0],
+        **({"regions": regions} if len(regions) > 1 else {}),
         "format": "Удалённо" if "Можно удалённо." in facts else None,
         "level": level,
         "mode": "live",
@@ -419,7 +431,7 @@ def _normalize_habr(item: ElementTree.Element, source: dict, published_role: str
         "published": published,
         "fetched": source["date"],
         "status": "active",
-        "salary": _habr_salary(pay),
+        "salary": _habr_salary(pay) or _habr_salary(conditions.partition(". ")[0]),
         "requirements": [],
         "listedSkills": skills,
     }
@@ -477,7 +489,7 @@ def enrich_habr_jobs(jobs: dict, limit: int) -> int:
         return len(queue) - sum(workers.map(enrich, queue))
 
 
-def refresh_habr(path: Path, detail_limit: int = 0, pages: int = 1) -> int:
+def refresh_habr(path: Path, detail_limit: int = 0, pages: int = 1, query_pages: int = 1) -> int:
     source = _snapshot_source(HABR_SOURCE, HABR_URL, "habr")
     jobs = {}
     failures = []
@@ -494,21 +506,23 @@ def refresh_habr(path: Path, detail_limit: int = 0, pages: int = 1) -> int:
         time.sleep(0.25)
     with ThreadPoolExecutor(max_workers=4) as workers:
         sections = [
-            (page, specialty)
+            ("", page, specialty)
             for specialty in HABR_SPECIALTIES for page in range(1, min(pages, 3) + 1)
         ]
-        sections.extend((page, None) for page in range(2, pages + 1))
+        sections.extend(("", page, None) for page in range(2, pages + 1))
+        sections.extend((term, page, None) for term in HABR_QUERIES if term for page in range(2, query_pages + 1))
         requests = {
-            (page, specialty): workers.submit(_fetch_habr, "", page, specialty)
-            for page, specialty in sections
+            (term, page, specialty): workers.submit(_fetch_habr, term, page, specialty)
+            for term, page, specialty in sections
         }
-        for (page, specialty), task in requests.items():
+        for (term, page, specialty), task in requests.items():
             try:
                 for item in task.result():
                     if job := _normalize_habr(item, source, HABR_SPECIALTIES.get(specialty)):
                         jobs.setdefault(job["id"], job)
             except FeedError as error:
-                label = f"специализация {specialty}, страница {page}" if specialty else f"страница {page}"
+                location = term or (f"специализация {specialty}" if specialty else "все вакансии")
+                label = f"{location}, страница {page}"
                 failures.append(label)
                 print(f"{label}: {error}", file=sys.stderr)
     if failures and jobs:
@@ -623,8 +637,10 @@ def job_is_stale(job: dict) -> bool:
 
 
 def main() -> int:
+    from .career_feed import EMPLOYERS, refresh_company
+
     parser = argparse.ArgumentParser(description="Обновить локальный снимок реальных вакансий")
-    parser.add_argument("--source", choices=("all", "habr", "trudvsem"), default="all")
+    parser.add_argument("--source", choices=("all", "habr", "trudvsem", *EMPLOYERS), default="all")
     parser.add_argument(
         "--detail-limit", type=int, default=150, metavar="0..200",
         help="сколько оригиналов Хабр Карьеры проверить на навыки, требования и опыт",
@@ -642,6 +658,8 @@ def main() -> int:
     )
     parser.add_argument("--habr-pages", type=int, default=20, metavar="1..40",
                         help="страницы общего RSS-каталога Хабр Карьеры")
+    parser.add_argument("--habr-query-pages", type=int, default=3, choices=range(1, 7),
+                        help="страницы RSS для каждого поискового запроса Хабр Карьеры")
     args = parser.parse_args()
     if not 0 <= args.detail_limit <= 200:
         parser.error("--detail-limit: допустимы значения от 0 до 200")
@@ -649,11 +667,14 @@ def main() -> int:
         parser.error("--habr-pages: допустимы значения от 1 до 40")
     path = Settings.from_env().vacancy_snapshot_path
     refreshers = {
-        "habr": (refresh_habr, (path, args.detail_limit, args.habr_pages)),
+        "habr": (refresh_habr, (path, args.detail_limit, args.habr_pages, args.habr_query_pages)),
         "trudvsem": (refresh, (path, args.pages)),
+        **{prefix: (refresh_company, (path, prefix)) for prefix in EMPLOYERS},
     }
     selected = tuple(refreshers) if args.source == "all" else (args.source,)
     if args.enrich_cached:
+        if args.source in EMPLOYERS:
+            parser.error("--enrich-cached поддерживает Хабр Карьеру и «Работу России».")
         try:
             count = enrich_snapshot(path, args.detail_limit, selected)
         except (FeedError, OSError) as error:

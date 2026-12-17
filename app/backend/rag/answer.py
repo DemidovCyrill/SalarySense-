@@ -244,20 +244,29 @@ class RagService:
             and (subject is None or hit.document.source.get("subject") == subject)
         ][:limit]
 
-    def answer(self, question: str, *, kind: str | None = None, subject: str | None = None) -> dict[str, Any]:
+    def answer(
+        self, question: str, *, kind: str | None = None, subject: str | None = None,
+        history: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
         """Ответ чата с происхождением и явным переходом к общей модели."""
+        search = question
+        if history and re.match(r"^(?:а\s+|и\s+|а?\s*что еще|расскажи подробнее)", question.casefold().replace("ё", "е")):
+            topic = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
+            if topic:
+                search = f"{topic}\n{question}"
         try:
-            trace = self._answer_from_hits(question, self.retrieve_live(question, kind, subject))
+            trace = self._answer_from_hits(question, self.retrieve_live(search, kind, subject), history=history)
         except RagUnavailable:
             logger.warning("ask: корпус недоступен, запрашивается общий ответ")
         else:
             if not trace.refused:
                 return {"answer": trace.text, "sources": trace.sources, "answerMode": "rag"}
-        return self.general_answer(question)
+        return self.general_answer(question, history=history)
 
-    def general_answer(self, question: str) -> dict[str, Any]:
+    def general_answer(self, question: str, *, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
         reply = self.client().complete([
             {"role": "system", "content": GENERAL_PROMPT},
+            *(history or []),
             {"role": "user", "content": question},
         ])
         return {"answer": reply.text, "sources": [], "answerMode": "model"}
@@ -347,7 +356,9 @@ class RagService:
             return self._refusal(hits)
         return result
 
-    def _answer_from_hits(self, question: str, hits: list[Hit]) -> RagAnswer:
+    def _answer_from_hits(
+        self, question: str, hits: list[Hit], *, history: list[dict[str, str]] | None = None,
+    ) -> RagAnswer:
         if not hits or hits[0].score < self.settings.rag_min_score:
             return RagAnswer(text=REFUSAL, sources=[], hits=hits, refused=True)
 
@@ -365,6 +376,9 @@ class RagService:
                         "Добавь ссылку в квадратных скобках с точным ID использованного фрагмента. "
                         f"Если ответа нет в переданном материале, ответь ровно: «{REFUSAL}»"
                     )
+            if history:
+                result[0]["content"] += "\nИспользуй прошлые реплики для понимания темы. Факты бери из текущих фрагментов."
+                result[1:1] = history
             return result
 
         reply: LlmReply = client.complete(messages())

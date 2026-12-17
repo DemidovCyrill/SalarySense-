@@ -19,6 +19,8 @@ def _vacancy_document(job: dict) -> Document:
     for key, title in (("level", "Грейд"), ("region", "Регион"), ("format", "Формат работы")):
         if job.get(key):
             fields.append(f"{title} {job[key]}")
+    if job.get("regions"):
+        fields.append("Города объявления: " + ", ".join(job["regions"]))
     experience = job.get("experience") or {}
     minimum, maximum = experience.get("minMonths"), experience.get("maxMonths")
     if minimum == 0:

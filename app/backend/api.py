@@ -57,8 +57,9 @@ def _regions(request: Request) -> list[str]:
     if _settings(request).demo_fixtures:
         return catalog.REGIONS
     extra = {
-        job["region"] for job in request.app.state.live_jobs.values()
-        if job["region"] and job["region"] not in catalog.REGIONS
+        region for job in request.app.state.live_jobs.values()
+        for region in job.get("regions", [job["region"]])
+        if region and region not in catalog.REGIONS
     }
     selected = _session(request)["profile"]["region"]
     if selected not in catalog.REGIONS:
@@ -636,6 +637,13 @@ async def chat_assistant(request: Request) -> dict[str, Any]:
         raise ApiError(400, "Введи сообщение до 1600 символов.")
     message = message.strip()
     normalized = knowledge_market.key(message)
+    raw_history = payload.get("history")
+    history = [
+        {"role": item["role"], "content": item["text"].strip()[:600]}
+        for item in raw_history[-6:]
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant")
+        and isinstance(item.get("text"), str) and item["text"].strip()
+    ] if isinstance(raw_history, list) else []
     session = _session(request)
     kind = knowledge_market.intent(normalized)
     if kind == "quiz" or re.match(r"^(?:давай\s+|хочу\s+)?(?:тест|квиз)\s+(?:по|на)\s+", normalized):
@@ -648,22 +656,31 @@ async def chat_assistant(request: Request) -> dict[str, Any]:
             return {"answer": error.message, "answerMode": "data", "skillId": identifier}
         return {"answer": "Ответь на три вопроса, чтобы подтвердить навык.", "attempt": attempt, "sources": attempt.get("sources", [])}
 
+    previous = session.get("assistantSearch")
     market_query = re.search(
         r"\b(?:сколько\s+(?:зарабатыва\w*|(?:есть\s+)?вакансий)|каки[ея]\s+зарплат\w*"
         r"|о\s+рынке|статистик\w*|насколько\s+я\s+подхож\w*)\b",
         normalized,
     )
     if market_query:
-        filters = assistant_market.parse_search(message, session["profile"], _regions(request))
+        inherited = previous if re.match(r"^а\s+|^и\s+", normalized) else None
+        filters = assistant_market.parse_search(message, session["profile"], _regions(request), inherited)
         return await run_in_threadpool(assistant_market.market_answer, session, _active_jobs(request), filters)
 
-    previous = session.get("assistantSearch")
-    follow_up = previous and re.match(r"^(?:а\s+)?(?:только|без|от\s+\d|в\s+|удален|гибрид|офис|любой|все\s+грейды)", normalized)
+    more = re.fullmatch(r"(?:а\s+)?(?:(?:покажи|найди)\s+)?еще(?:\s+вакансии)?[!.?]*", normalized)
+    follow_up = previous and (more or re.match(
+        r"^(?:а\s+)?(?:только|без|от\s+\d|[вс]\s+|со\s+|удален|гибрид|офис|любой|все\s+грейды"
+        r"|junior\b|middle\b|senior\b|джун\b|мидл\b|сеньор\b)", normalized,
+    ))
     if kind in {"vacancies", "vacancy_search"} or follow_up or re.match(r"^ваканси[ияю]\b", normalized):
         filters = assistant_market.parse_search(message, session["profile"], _regions(request), previous if follow_up else None)
+        filters["offset"] = previous.get("offset", 0) + 8 if more and previous else 0
+        filters["query"] = previous.get("query", message) if more and previous else message
         jobs = _active_jobs(request)
         try:
-            hits = await run_in_threadpool(request.app.state.rag.retrieve_live, message, "vacancy", filters["roleId"], len(jobs))
+            hits = await run_in_threadpool(
+                request.app.state.rag.retrieve_live, filters["query"], "vacancy", filters["roleId"], len(jobs),
+            )
         except RagUnavailable:
             hits = []
         evidence = {hit.id: hit.score for hit in hits}
@@ -686,7 +703,7 @@ async def chat_assistant(request: Request) -> dict[str, Any]:
                 request.state.session_committed = True
         return result
 
-    return await _answer_knowledge(request, message)
+    return await _answer_knowledge(request, message, history)
 
 
 @router.put("/attempts/{attempt_id}/answers/{index}")
@@ -897,7 +914,9 @@ async def ask(request: Request) -> dict[str, Any]:
     return await _answer_knowledge(request, question.strip())
 
 
-async def _answer_knowledge(request: Request, question: str) -> dict[str, Any]:
+async def _answer_knowledge(
+    request: Request, question: str, history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     service = request.app.state.rag
     try:
         if not _settings(request).demo_fixtures:
@@ -911,7 +930,7 @@ async def _answer_knowledge(request: Request, question: str) -> dict[str, Any]:
                     knowledge_market.skill_for(normalized, _skills(request)) if kind in {"practice", "skill"}
                     else knowledge_market.role_for(normalized)
                 )
-                return await run_in_threadpool(service.answer, question, kind=source_kind, subject=subject)
+                return await run_in_threadpool(service.answer, question, kind=source_kind, subject=subject, history=history)
             if kind in {"vacancies", "skills", "learning"}:
                 jobs = [
                     job for job in request.app.state.live_jobs.values()
@@ -925,7 +944,7 @@ async def _answer_knowledge(request: Request, question: str) -> dict[str, Any]:
                         learning=kind == "learning",
                     )
                 return await run_in_threadpool(service.answer_from_data, question, result, intent=kind)
-        return await run_in_threadpool(service.answer, question)
+        return await run_in_threadpool(service.answer, question, history=history)
     except LlmUnavailable as error:
         logger.warning("ask: модель недоступна (%s)", error)
         raise ApiError(503, "Модель временно недоступна. Попробуйте ещё раз.") from None

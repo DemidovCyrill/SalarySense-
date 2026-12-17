@@ -9,9 +9,9 @@ from .market_skills import ALIASES, key, observed_labels
 
 LEVEL_NAMES = {
     "intern": ("intern", "стажер", "стажировка"),
-    "junior": ("junior", "джун", "джуниор", "начинающий"),
+    "junior": ("junior", "джун", "джуниор", "начинающий", "младший"),
     "middle": ("middle", "mid", "мидл", "миддл", "мидла"),
-    "senior": ("senior", "сеньор", "сениор", "сеньора"),
+    "senior": ("senior", "сеньор", "сениор", "сеньора", "старший"),
     "lead": ("lead", "лид", "лида"),
 }
 ROLE_NAMES = {

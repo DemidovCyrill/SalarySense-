@@ -101,9 +101,32 @@ def cohort(jobs: list[dict], role_id: str | None, region: str, work_format: str)
     return [
         job for job in jobs
         if job["roleId"] == role_id
-        and (region == catalog.REGIONS[0] or job["region"] == region)
+        and (region == catalog.REGIONS[0] or region in job.get("regions", [job["region"]]))
         and (work_format == catalog.FORMATS[0] or job["format"] == work_format)
     ]
+
+
+def salary_offers(jobs: list[dict]) -> list[dict]:
+    result = []
+    for job in jobs:
+        salary = job.get("salary") or {}
+        if salary.get("currency") != "RUB" or not (salary.get("min") or salary.get("max")):
+            continue
+        result.append({"title": job["title"], "url": job["url"], **salary})
+    return result
+
+
+def salary_offer_label(offer: dict) -> str:
+    low, high = offer.get("min"), offer.get("max")
+    if low and high and low != high:
+        amount = f"{low:,}–{high:,} ₽"
+    elif low and high:
+        amount = f"{low:,} ₽"
+    elif low:
+        amount = f"от {low:,} ₽"
+    else:
+        amount = f"до {high:,} ₽"
+    return amount.replace(",", " ")
 
 
 def statistics(session: dict, jobs: list[dict]) -> dict:
@@ -124,15 +147,18 @@ def statistics(session: dict, jobs: list[dict]) -> dict:
     levels = []
     for level, rows in grouped.items():
         scores = [score for _, score, _ in rows if score is not None]
+        grade_jobs = [job for job, _, _ in rows]
         levels.append({
             "level": level, "count": len(rows), "scored": len(scores),
             "inferred": sum(basis == "experience" for _, _, basis in rows),
             "averageMatch": model.round_half_up(mean(scores)) if scores else None,
-            "salary": model.published_salary(job for job, _, _ in rows),
+            "salary": model.published_salary(grade_jobs),
+            "salaryOffers": salary_offers(grade_jobs),
         })
     return {
         "roleId": profile["roleId"], "roleName": role["name"] if role else None,
         "region": profile["region"], "format": profile["format"], "total": len(matching), "levels": levels,
+        "salaryOffers": salary_offers(matching),
         "skills": [
             {"name": labels[identifier], "count": count, "percent": round(100 * count / len(matching), 1)}
             for identifier, count in sorted(counts.items(), key=lambda item: (-item[1], key(labels[item[0]]), item[0]))
@@ -155,11 +181,15 @@ def market_answer(session: dict, jobs: list[dict], filters: dict) -> dict:
         salary = row["salary"]
         pay = (
             f"{salary['min']:,}–{salary['max']:,} ₽ · {salary['count']} вилок".replace(",", " ")
-            if salary else "зарплатных вилок пока нет"
+            if salary else ", ".join(salary_offer_label(offer) for offer in row["salaryOffers"][:3])
+            or "работодатели не указали суммы"
         )
         lines.append(f"{row['level']} · {row['count']} вакансий{overlap} · {pay}")
     if len(lines) == 1:
-        lines.append("В актуальном снимке нет вакансий по этим условиям.")
+        lines.append(f"В выборке {result['total']} вакансий без указанного грейда." if result["total"] else
+                     "В актуальном снимке нет вакансий по этим условиям.")
+    if not filters["level"] and result["salaryOffers"]:
+        lines.append(f"Суммы опубликованы в {len(result['salaryOffers'])} объявлениях по роли.")
     return {"answer": "\n".join(lines) + "\n\nПодробности доступны в разделе «Статистика» для условий профиля.", "answerMode": "data"}
 
 
@@ -193,9 +223,10 @@ def vacancies(
     ))
     cards = []
     sources = []
-    for job, details, level, basis in ranked[:8]:
+    offset = filters.get("offset", 0)
+    for job, details, level, basis in ranked[offset:offset + 8]:
         cards.append({
-            **{name: job.get(name) for name in ("id", "title", "company", "region", "format", "salary", "url")},
+            **{name: job.get(name) for name in ("id", "title", "company", "region", "regions", "format", "salary", "url")},
             "experience": {name: (job.get("experience") or {}).get(name) for name in ("minMonths", "maxMonths")},
             "level": level, "levelBasis": basis,
             "matchPercent": model.round_half_up(details["percent"]) if details["percent"] is not None else None,
@@ -204,8 +235,11 @@ def vacancies(
         sources.append({"id": f"DV-{job['id']}", "title": job["title"], "url": job["url"], "version": job.get("snapshotVersion")})
     scope = " · ".join(filter(None, (role["name"], filters["level"], filters["region"], filters["format"])))
     if not cards:
+        if offset and ranked:
+            return {"answer": f"Показаны все {len(ranked)} вакансий по условиям «{scope}».", "vacancies": []}
         return {"answer": f"Для условий «{scope}» в актуальном снимке нет вакансий. Можно указать другой регион, грейд или формат.", "vacancies": []}
+    selection = f"Показываю {offset + 1}–{offset + len(cards)}." if offset else f"Показываю {len(cards)} с наибольшим совпадением."
     return {
-        "answer": f"{scope}. Нашёл вакансий — {len(ranked)}. Показываю {len(cards)} с наибольшим совпадением.",
+        "answer": f"{scope}. Нашёл вакансий — {len(ranked)}. {selection}",
         "answerMode": "data", "vacancies": cards, "sources": sources, "total": len(ranked),
     }
