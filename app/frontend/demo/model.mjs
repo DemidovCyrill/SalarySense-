@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { checks, experience, formats, getRole, initialMaterials, regions, skills, snapshot, vacancies } from './catalog.mjs';
+
+const learningChecks = JSON.parse(readFileSync(new URL('../../data/learning_checks.json',import.meta.url),'utf8'));
 
 export const portalDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone:'Europe/Moscow' }).format(new Date());
 export const defaultFilters = { region:regions[0], format:formats[0] };
@@ -10,7 +13,7 @@ export function newSession(sample) {
       roleId:sample ? 'frontend' : null, ...defaultFilters, revision:1, sample,
       claims:sample ? { 'html-css':2, javascript:3, typescript:2, react:2, api:1, git:2 } : {},
     },
-    materials:initialMaterials(),
+    materials:[...initialMaterials(),...structuredClone(learningChecks)],
     attempts:sample ? checks.slice(0,2).map((check, index) => ({
       id:`sample-${check.id}`, checkId:check.id, revision:1, roleId:check.roleId,
       answers:{}, result:{
@@ -53,6 +56,8 @@ export function getEvidence(session, roleId) {
   });
 }
 
+const hasSkillGap = row => row.mandatory && (row.declared || row.checked.length) && row.profileShare < 1;
+
 export function findMatches(requirements, claims, evidence) {
   const rows = requirements.map(item => {
     const declared = scores[claims[item.id]] ?? 0;
@@ -70,7 +75,7 @@ export function findMatches(requirements, claims, evidence) {
     ? Math.round(100 * rows.reduce((sum, row) => sum + row[key] * row.weight, 0) / total) : null;
   return {
     profile:percent('profileShare'), verified:percent('checkedShare'),
-    gaps:rows.filter(row => row.mandatory && row.profileShare < 1).map(row => row.skill),
+    gaps:rows.filter(hasSkillGap).map(row => row.skill),
     unknown:rows.filter(row => !row.declared && !row.checked.length).map(row => row.skill),
     rows, version:'matching-demo-v0.1',
   };
@@ -107,7 +112,7 @@ function fits(setting, value, options) {
 }
 
 export function market(session, roleId, filters, mode) {
-  const source = { ...snapshot, mode };
+  const source = mode === 'demo' ? snapshot : null;
   const accepted = mode === 'demo' && getRole(roleId);
   const offers = accepted ? vacancies.filter(job => job.roleId === roleId && fits(filters.region,job.region,regions) && fits(filters.format,job.format,formats)) : [];
   const active = offers.filter(job => job.status === 'active');
@@ -142,25 +147,26 @@ export function jobMatch(session, requirements, roleId, evidence = getEvidence(s
 export function mockExplanation(job, { match,profileRevision }) {
   if (job.id === 'frontend-3' || job.status !== 'active') return { state:'unavailable' };
   if (match.profile === null) return { state:'insufficient-context' };
-  const rows = [match.rows.find(row => row.verified > 0), match.rows.find(row => row.mandatory && row.profileShare < 1)].filter(Boolean);
+  const rows = [match.rows.find(row => row.verified > 0), match.rows.find(hasSkillGap)].filter(Boolean);
   const sources = new Map();
   const sections = [];
   for (const row of new Set(rows)) {
     const requirementId = `vacancy:${job.id}:${row.id}`;
     sources.set(requirementId,{ id:requirementId, title:`Требование вакансии · ${row.skill}`, version:job.snapshotVersion, fragment:row.text });
-    const evidence = row.checked.find(item => item.correct > 0);
+    const evidence = row.checked.find(item => item.correct > 0) ?? (!row.declared ? row.checked[0] : null);
     if (evidence) {
       sources.set(evidence.id,{
         id:evidence.id, title:`Результат короткой проверки · ${evidence.scope}`, version:evidence.version,
         fragment:`${evidence.correct} из ${evidence.total} верных ответов. Источник: ${evidence.source}.`,
       });
-      sections.push({ text:`Часть требования по ${row.skill} покрыта проверкой по теме «${evidence.scope}».`, citationIds:[requirementId,evidence.id] });
+      const text = evidence.correct
+        ? `Часть требования по ${row.skill} покрыта проверкой по теме «${evidence.scope}».`
+        : `В проверке по теме «${evidence.scope}» нет верных ответов.`;
+      sections.push({ text, citationIds:[requirementId,evidence.id] });
     } else if (row.declared) {
       const profileId = `profile:${profileRevision}:${row.id}`;
       sources.set(profileId,{ id:profileId, title:'Заявленный опыт', version:`Профиль v${profileRevision}`, fragment:`Отметка пользователя по навыку «${row.skill}».` });
       sections.push({ text:`Опыт по ${row.skill} отмечен в профиле. Обязательное требование покрыто частично.`, citationIds:[requirementId,profileId] });
-    } else {
-      sections.push({ text:`По обязательному требованию «${row.skill}» пока нет сведений в профиле.`, citationIds:[requirementId] });
     }
   }
   return sections.length ? { state:'ready', mode:'demo', sections, sources:[...sources.values()] } : { state:'insufficient-context' };
@@ -172,7 +178,7 @@ export function publicProfile(session) {
     evidence:getEvidence(session,session.profile.roleId),
     attempts:session.attempts.filter(item => item.roleId === session.profile.roleId).map(attempt => {
       const material = attemptMaterial(session,attempt);
-      return { id:attempt.id, checkId:attempt.checkId, complete:!!attempt.result, title:material.title, scope:material.topic };
+      return { id:attempt.id, checkId:attempt.checkId, skillId:material.skillId, complete:!!attempt.result, title:material.title, scope:material.topic };
     }),
   };
 }

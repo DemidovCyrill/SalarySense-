@@ -32,13 +32,14 @@ function sampleRows(match) {
 function preview(job) {
   const rows = sampleRows(job.match);
   const gap = job.match.gaps[0];
+  const scores = job.skillCoverage ?? job.match;
   return `<section class="overview-preview" aria-labelledby="overview-preview-title">
     <header class="overview-preview-head"><div><p>${e(job.company)} · ${e(job.format)}</p><h2 id="overview-preview-title">${e(job.title)}</h2></div>${job.mode === 'demo' ? '<span class="overview-preview-mode">Демо</span>' : ''}</header>
-    <dl class="overview-scores">
-      <div><dt>Совпадение по профилю</dt><dd>${percent(job.match.profile)}</dd></div>
-      <div><dt>Покрыто проверками</dt><dd>${percent(job.match.verified)}</dd></div>
-    </dl>
-    ${rows ? `<table class="overview-requirements"><thead><tr><th scope="col">Навык</th><th scope="col">В профиле</th><th scope="col">Что дальше</th></tr></thead><tbody>${rows}</tbody></table>` : gap ? `<p class="overview-preview-note">Уточни обязательное требование «${e(gap)}».</p>` : '<p class="overview-preview-note">Открой разбор, чтобы увидеть требования и источники.</p>'}
+    ${scores.profile != null ? `<dl class="overview-scores">
+      <div><dt>Совпадение по профилю</dt><dd>${percent(scores.profile)}</dd></div>
+      <div><dt>Подтверждено</dt><dd>${percent(scores.verified)}</dd></div>
+    </dl>` : ''}
+    ${rows ? `<table class="overview-requirements"><thead><tr><th scope="col">Навык</th><th scope="col">В профиле</th><th scope="col">Что дальше</th></tr></thead><tbody>${rows}</tbody></table>` : gap ? `<p class="overview-preview-note">Уточни обязательное требование «${e(gap)}».</p>` : ''}
   </section>`;
 }
 
@@ -62,14 +63,14 @@ export function overview(data, market, role, featured) {
   if (!role || !market) return `<div class="overview-page">${intro}</div>`;
 
   const claims = role.skillIds.filter(id => Number.isInteger(profile.claims[id])).length;
-  const verified = new Set(profile.evidence.filter(item => item.correct > 0).map(item => `${item.skillId}/${item.topic}`)).size;
   const { salary } = market;
-  const demo = market.source.mode === 'demo';
-  const salaryInfo = unavailable ? 'Источник недоступен' : salary.median == null ? 'Недостаточно данных для медианы' : `${money(salary.median)} в месяц · ${salary.tax === 'gross' ? 'до налогов' : 'на руки'}`;
+  const demo = market.source?.mode === 'demo';
+  const salaryInfo = unavailable ? 'Вакансии временно недоступны' : salary.median != null
+    ? `${money(salary.median)} в месяц · ${salary.tax === 'gross' ? 'до налогов' : 'на руки'}`
+    : salary.published ? `${money(salary.published.median)} · по опубликованным вилкам` : 'Зарплаты в объявлениях';
   return `<div class="overview-page">${intro}<div class="overview-columns">
     <section class="overview-workbench"><header><h2>Мой профиль</h2><a href="#/roles">${e(role.name)}</a></header>
       ${activity('Карта навыков',`${claims} из ${role.skillIds.length} навыков заявлено`,'#/skills')}
-      ${activity('Короткие проверки',verified ? `Темы с верными ответами: ${verified}` : 'Можно проверить знание отдельной темы','#/checks')}
     </section>
     <section class="overview-workbench"><header><h2>Рынок по моей роли</h2><p>${e([profile.region,profile.format,demo ? 'демо' : ''].filter(Boolean).join(' · '))}</p></header>
       ${activity('Активные вакансии',unavailable ? 'Источник недоступен' : `В выборке: ${number(market.active)}`,'#/vacancies')}

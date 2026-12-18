@@ -8,6 +8,7 @@ import { mockAsk } from './knowledge.mjs';
 import { attemptMaterial, jobMatch, makeLetter, market, mockExplanation, newSession, portalDate, publicAttempt, publicProfile, publishedChecks } from './model.mjs';
 
 const staticRoot = fileURLToPath(new URL('../public/',import.meta.url));
+const esco = JSON.parse(await readFile(new URL('../../data/esco.json',import.meta.url),'utf8'));
 const sessions = new Map();
 const port = Number(process.env.PORT ?? 4173);
 const types = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.webp':'image/webp', '.svg':'image/svg+xml' };
@@ -45,7 +46,7 @@ const routes = [
     roles:roles.map(role => ({
       ...role, criteria:session.materials.some(item => item.roleId === role.id && item.type === 'criterion' && item.status === 'published'),
     })),
-    levels, dimensions, skills, regions, formats, experience,
+    levels, dimensions, skills, esco, regions, formats, experience,
     checks:publishedChecks(session), snapshot, editor:{ mode:'demo', available:true },
   })),
   route('GET',/^\/profile$/, profileAt),

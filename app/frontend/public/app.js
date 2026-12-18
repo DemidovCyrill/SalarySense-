@@ -1,9 +1,8 @@
 import { api } from './api.js';
-import { editorPage, materialDialog } from './editor.js';
 import { knowledgePage } from './knowledge.js';
-import { letterPage, marketPage, vacanciesPage, vacancyPage, vacancyResults } from './market-pages.js';
+import { letterPage, marketPage, nextStepContent, vacanciesPage, vacancyPage, vacancyResults } from './market-pages.js';
 import { overview } from './overview.js';
-import { attemptPage, checksPage, levelsPage, profilePage, renderRoleList, renderSkillList, rolesPage, skillsPage } from './profile-pages.js';
+import { attemptPage, profilePage, renderRoleList, renderSkillList, rolesPage, skillsPage } from './profile-pages.js';
 import { button, empty, escape as e, heading, icon, link } from './ui.js';
 
 const app = document.querySelector('#app');
@@ -12,11 +11,10 @@ const notice = document.querySelector('#notice');
 const defaultVacancyFilters = { search:'', level:'', status:'active', sort:'newest' };
 const state = {
   data:null, role:null, route:[], page:'overview', direction:'all', roleSearch:'', skillSearch:'', skillView:'all',
-  level:'Intern', criteria:[], checkId:null, returnTo:'#/checks', attempt:null, question:null,
-  mode:'demo', market:null, featured:null, compareRole:'', compare:null,
+  returnTo:'#/skills', attempt:null, question:null,
+  mode:'demo', market:null, alternativeMarket:null, featured:null, compareRole:'', compare:null,
   roleFiltersOpen:false, marketFiltersOpen:false, vacancyFiltersOpen:false, vacancyFilters:{ ...defaultVacancyFilters },
   job:null, letterText:null, selectedFacts:[],
-  materials:[], materialView:{ role:'all', type:'all' }, activeMaterial:null,
   knowledge:{ question:'', answer:null, waiting:false, error:'' },
 };
 
@@ -28,13 +26,10 @@ const navigation = [
 ];
 const profileNav = [
   { id:'roles', title:'Роль и условия', href:'#/roles' },
-  { id:'checks', title:'Проверки', href:'#/checks' },
-  { id:'levels', title:'Уровни', href:'#/levels' },
 ];
 const otherNav = [
   { id:'knowledge', title:'База знаний', href:'#/knowledge' },
   { id:'profile', title:'Настройки', href:'#/profile' },
-  { id:'editor', title:'Редакция', href:'#/editor' },
 ];
 const moreNavigation = [...profileNav,...otherNav];
 const allNavigation = [...navigation,...moreNavigation];
@@ -78,7 +73,7 @@ function updateProfile(profile) {
 }
 
 function navItems(items) {
-  return items.filter(item => item.id !== 'editor' || state.data.editor.available).map(item => {
+  return items.map(item => {
     const active = state.page === item.id;
     return `<a class="nav-item ${active ? 'active' : ''}" href="${item.href}"${active ? ' aria-current="page"' : ''}>${item.title}</a>`;
   }).join('');
@@ -98,7 +93,10 @@ function navigationPanel() {
 
 function layout(content) {
   const label = allNavigation.find(item => item.id === state.page)?.title ?? 'Обзор';
-  const demo = state.data.snapshot.mode === 'demo';
+  const demo = state.page === 'knowledge' ? state.data.knowledgeMode !== 'rag'
+    : state.page === 'vacancies' && state.route[1] ? !loading && state.job?.mode === 'demo'
+    : ['overview','market','vacancies'].includes(state.page) ? state.mode === 'demo'
+    : state.data.snapshot.mode === 'demo';
   const contextRole = state.role
     ? `<a class="context-role" href="#/roles">${e(state.role.name)}</a>`
     : link('Выбрать роль','#/roles','quiet');
@@ -110,7 +108,7 @@ function layout(content) {
     <header class="topbar">
       <div class="topbar-left"><button type="button" class="icon-button mobile-menu" data-action="open-menu" aria-label="Открыть меню">${icon('menu',23)}</button>
       <div class="mobile-brand">${logo}</div><div class="breadcrumb">${e(label)}</div></div>
-      <div class="topbar-right">${demo ? '<span class="demo-badge">Демо-режим</span>' : ''}${contextRole}</div>
+      <div class="topbar-right">${demo ? '<span class="demo-badge">Демоданные</span>' : ''}${contextRole}</div>
     </header>
     <main id="main" class="main" tabindex="-1"${loading ? ' aria-busy="true"' : ''}>${content}</main>
   </div>`;
@@ -126,18 +124,13 @@ function screen() {
     case 'overview': return overview(state.data,state.market,state.role,state.featured);
     case 'roles': return rolesPage(state);
     case 'skills': return state.role ? skillsPage(state) : chooseRole();
-    case 'levels': return state.role ? levelsPage(state) : chooseRole();
-    case 'checks':
-      if (section === 'attempt') return attemptPage(state);
-      if (!state.role) return chooseRole();
-      return checksPage(state);
+    case 'checks': return attemptPage(state);
     case 'market': return state.role ? marketPage(state) : chooseRole();
     case 'vacancies':
       if (id === 'letter') return letterPage(state);
       if (section) return vacancyPage(state);
       return state.role ? vacanciesPage(state) : chooseRole();
     case 'profile': return profilePage(state);
-    case 'editor': return editorPage(state);
     case 'knowledge': return knowledgePage(state);
     default: return empty('Страница не найдена','Продолжи с экрана обзора.',link('На обзор','#/','primary'),'search');
   }
@@ -158,18 +151,33 @@ function requestMarket(roleId, mode = state.mode) {
   return api.market(roleId,region,format,mode);
 }
 
+async function requestVacancies(roleId) {
+  const { profile, regions, formats } = state.data;
+  const mode = state.mode;
+  const market = await requestMarket(roleId,mode);
+  const hasLocationFilter = profile.region !== regions[0] || profile.format !== formats[0];
+  const alternativeMarket = market.status === 'empty' && !market.source?.stale && hasLocationFilter
+    ? await api.market(roleId,regions[0],formats[0],mode).catch(() => null)
+    : null;
+  return { market, alternativeMarket };
+}
+
 function locationOf() {
   const [pathname, query] = location.hash.slice(1).split('?');
   return { parts:pathname.split('/').filter(Boolean), params:new URLSearchParams(query) };
 }
 function returnPath(value) {
-  return typeof value === 'string' && /^#\/(checks|skills|vacancies\/[\w-]+)$/.test(value) ? value : '#/checks';
+  return typeof value === 'string' && /^#\/(skills|vacancies\/[\w-]+)$/.test(value) ? value : '#/skills';
 }
 
 async function load(focus = false, keepPage = false, preserve) {
   const current = ++ticket;
   const { parts,params } = locationOf();
   const [page,section,id] = parts;
+  if (page === 'editor' || page === 'levels' || (page === 'checks' && section !== 'attempt')) {
+    history.replaceState(null,'','#/skills');
+    return load(focus,keepPage,preserve);
+  }
   if (state.route[0] === 'vacancies' && state.route[2] === 'letter' && state.job?.id === state.route[1]) {
     letterDrafts.set(state.job.id,{ text:state.letterText, facts:state.selectedFacts });
   }
@@ -177,13 +185,7 @@ async function load(focus = false, keepPage = false, preserve) {
   state.page = page ?? 'overview';
   errorMessage = '';
   loading = false;
-  state.checkId = page === 'checks' && section === 'start' ? id : null;
   state.returnTo = returnPath(params.get('return'));
-  if (state.checkId && !state.data.checks.some(check => check.id === state.checkId && check.roleId === state.role?.id)) {
-    errorMessage = 'Проверка для выбранной роли недоступна.';
-    render();
-    return;
-  }
   if (page === 'vacancies' && id === 'letter') {
     const draft = letterDrafts.get(section);
     state.letterText = draft?.text ?? null;
@@ -199,17 +201,13 @@ async function load(focus = false, keepPage = false, preserve) {
     const comparison = state.compareRole ? requestMarket(state.compareRole) : null;
     work = Promise.all([requestMarket(roleId),comparison]).then(([market,compare]) => ({ market,compare }));
   } else if (page === 'vacancies' && roleId) {
-    work = requestMarket(roleId).then(market => ({ market }));
+    work = requestVacancies(roleId);
   } else if (state.page === 'overview' && roleId) {
-    work = requestMarket(roleId,state.data.snapshot.mode).then(async market => {
+    work = requestMarket(roleId).then(async market => {
       const job = market.jobs.find(item => item.status === 'active');
       const featured = job ? await api.job(job.id).catch(() => null) : null;
       return { market,featured };
     });
-  } else if (page === 'levels' && roleId) {
-    work = api.criteria(roleId).then(criteria => ({ criteria }));
-  } else if (page === 'editor' && state.data.editor.available) {
-    work = api.materials().then(materials => ({ materials }));
   }
   if (work && !keepPage) {
     loading = true;
@@ -246,16 +244,7 @@ function openDialog(markup, drawer = false) {
 }
 
 dialog.addEventListener('close',() => {
-  if (!dialog.open) {
-    const material = state.activeMaterial;
-    dialog.replaceChildren();
-    state.activeMaterial = null;
-    if (material && state.page === 'editor') {
-      const trigger = [...app.querySelectorAll('[data-action="material"]')]
-        .find(item => item.dataset.value === `${material.id}/${material.version}`);
-      (trigger ?? document.querySelector('#main'))?.focus({ preventScroll:true });
-    }
-  }
+  if (!dialog.open) dialog.replaceChildren();
 });
 
 function confirmDelete() {
@@ -265,39 +254,6 @@ function confirmDelete() {
   openDialog(`<div class="dialog-heading"><div><span class="tile amber">${icon('trash',22)}</span><h2 id="dialog-title">Удалить профиль?</h2><p>${description}</p></div></div>
     <div class="actions"><button type="button" class="button secondary" data-action="close-dialog" autofocus>Отмена</button>
     ${button('Удалить профиль','delete-profile','danger')}</div>`);
-}
-
-function showMaterial(item) {
-  state.activeMaterial = item;
-  openDialog(materialDialog(item,state.data));
-}
-
-function updateMaterialDialog(item) {
-  if (dialog.open && state.activeMaterial?.id === item.id) {
-    showMaterial(item);
-    const title = dialog.querySelector('#dialog-title');
-    title.tabIndex = -1;
-    title.focus({ preventScroll:true });
-  }
-}
-
-function saveMaterial(form) {
-  const input = new FormData(form);
-  const { id,version,type,questions } = state.activeMaterial;
-  const fields = { source:input.get('source'), rights:input.get('rights') };
-  if (type === 'quiz') {
-    fields.questions = questions.map((question,index) => {
-      const answer = input.get(`answer-${index}`);
-      return {
-        text:input.get(`question-${index}`), area:input.get(`area-${index}`),
-        options:question.options.map((_,optionIndex) => input.get(`option-${index}-${optionIndex}`)),
-        answer:answer === '' || answer == null ? null : Number(answer),
-      };
-    });
-  } else {
-    fields.texts = state.data.dimensions.map((_,index) => input.get(`text-${index}`));
-  }
-  return api.saveMaterial(id,version,fields);
 }
 
 async function refreshCatalog() {
@@ -338,9 +294,31 @@ async function finishCheck() {
   document.querySelector('#main')?.focus();
 }
 
+async function loadNextStep(details) {
+  if (details.dataset.request === 'pending') return;
+  const panel = details.querySelector('[data-next-step-result]');
+  if (panel.contains(document.activeElement)) panel.focus({ preventScroll:true });
+  details.dataset.request = 'pending';
+  panel.innerHTML = nextStepContent({ state:'loading' });
+  const step = await api.nextStep(state.job.id,details.dataset.nextStep)
+    .catch(() => ({ state:'unavailable' }));
+  if (!details.isConnected) return;
+  details.dataset.request = 'done';
+  panel.innerHTML = nextStepContent(step);
+}
+
+function openAttempt(attempt) {
+  if (!state.data.profile.attempts.some(item => item.id === attempt.id)) {
+    const { id, checkId, skillId, title, scope, generated } = attempt;
+    state.data.profile.attempts.push({ id,checkId,skillId,title,scope,generated,complete:false });
+  }
+  go(`#/checks/attempt/${attempt.id}`);
+}
+
 const actions = {
   'retry':() => load(true),
   'retry-bootstrap':() => boot(),
+  'retry-next-step':(_,control) => loadNextStep(control.closest('[data-next-step]')),
   'open-menu':() => openDialog(`<div class="dialog-heading"><span id="dialog-title">${logo}</span><button type="button" class="icon-button" data-action="close-dialog" aria-label="Закрыть меню">${icon('x')}</button></div>${navigationPanel()}`,true),
   'close-dialog':() => dialog.close(),
   'choose-role':async (value,control) => {
@@ -350,19 +328,32 @@ const actions = {
     notify('Роль выбрана.');
   },
   'skill-view':(value,control) => { state.skillView = value; render(preserve(control)); },
-  'choose-level':(value,control) => { state.level = value; render(preserve(control)); },
-  'start-check':async value => {
-    const attempt = await api.start(value,state.returnTo);
-    if (!state.data.profile.attempts.some(item => item.id === attempt.id)) {
-      state.data.profile.attempts.push({ id:attempt.id, checkId:attempt.checkId, complete:false });
+  'start-check':async (value,control) => {
+    openAttempt(await api.start(value,control.dataset.returnTo ?? '#/skills'));
+  },
+  'generate-check':async (skill,control) => {
+    const origin = location.hash;
+    const label = control.innerHTML;
+    control.textContent = 'Составляем…';
+    notify('ИИ составляет три вопроса.');
+    try {
+      const attempt = await api.generateAttempt(skill,control.dataset.returnTo ?? '#/skills');
+      if (location.hash === origin) openAttempt(attempt);
+    } finally {
+      control.innerHTML = label;
     }
-    go(`#/checks/attempt/${attempt.id}`);
   },
   'quiz-question':value => { state.question = Number(value); render(); document.querySelector('#main')?.focus({ preventScroll:true }); },
   'finish-check':finishCheck,
-  'reset-vacancy-filters':() => {
+  'reset-vacancy-filters':async () => {
+    const { profile,regions,formats } = state.data;
+    const region = regions[0];
+    const format = formats[0];
+    const changed = profile.region !== region || profile.format !== format;
+    if (changed) updateProfile(await api.saveProfile({ region,format }));
     state.vacancyFilters = { ...defaultVacancyFilters };
-    render();
+    if (changed) await load();
+    else render();
     document.querySelector('[data-vacancy-filter="search"]')?.focus();
   },
   'use-demo':(value,control) => {
@@ -411,30 +402,6 @@ const actions = {
     notify('Профиль и результаты удалены.');
     go('#/roles');
   },
-  'material':value => {
-    const item = state.materials.find(item => `${item.id}/${item.version}` === value);
-    if (item) showMaterial(item);
-  },
-  'fork-material':async () => {
-    const { id,version } = state.activeMaterial;
-    const material = await api.forkMaterial(id,version);
-    await load(false,true);
-    updateMaterialDialog(material);
-    notify('Новая версия создана.');
-  },
-  'material-status':async value => {
-    const { id,version,status } = state.activeMaterial;
-    if (status === 'draft') {
-      const form = dialog.querySelector('#material-form');
-      if (!form.reportValidity()) return;
-      await saveMaterial(form);
-    }
-    const material = await api.materialStatus(id,version,value);
-    await refreshCatalog();
-    await load(false,true);
-    updateMaterialDialog(material);
-    notify('Статус материала обновлён.');
-  },
 };
 
 document.addEventListener('click',event => {
@@ -453,8 +420,37 @@ document.addEventListener('click',event => {
   if (anchor && dialog.open && dialog.classList.contains('drawer')) dialog.close();
 });
 
+async function loadJobDescription(details) {
+  const result = details.querySelector('[data-description-result]');
+  details.dataset.request = 'pending';
+  result.textContent = 'Загружаем описание…';
+  try {
+    const description = await api.jobDescription(details.dataset.jobDescription);
+    const body = document.createElement('p');
+    body.className = 'vacancy-full-description';
+    body.textContent = description.text;
+    result.replaceChildren(body);
+    const added = description.skills.filter(skill => !state.job?.descriptionSkills?.includes(skill));
+    if (added.length) {
+      const skills = document.createElement('p');
+      skills.textContent = `Также упомянуты в описании: ${added.join(', ')}.`;
+      result.append(skills);
+    }
+    details.dataset.request = 'complete';
+  } catch (error) {
+    result.textContent = error.message;
+    delete details.dataset.request;
+  }
+}
+
 app.addEventListener('toggle',event => {
   if (!event.target.isConnected) return;
+  if (event.target.dataset.jobDescription && event.target.open && !event.target.dataset.request) {
+    void loadJobDescription(event.target);
+  }
+  if (event.target.dataset.nextStep && event.target.open && !event.target.dataset.request) {
+    void loadNextStep(event.target);
+  }
   if (event.target.dataset.filterGroup === 'vacancy') state.vacancyFiltersOpen = event.target.open;
   if (event.target.dataset.filterGroup === 'market') state.marketFiltersOpen = event.target.open;
   if (event.target.dataset.filterGroup === 'roles') state.roleFiltersOpen = event.target.open;
@@ -496,11 +492,14 @@ document.addEventListener('change',event => {
   } else if (field.dataset.action === 'save-claim') {
     const id = field.dataset.value;
     const original = state.data.profile.claims[id];
+    const binary = state.data.claimScale === 'binary';
     void mutate(field,async () => {
       try {
-        updateProfile(await api.saveProfile({ claim:{ id,rank:field.value === '' ? null : Number(field.value) } }));
+        const claim = binary ? { id,known:field.value === 'known' }
+          : { id,rank:field.value === '' ? null : Number(field.value) };
+        updateProfile(await api.saveProfile({ claim }));
       } catch (error) {
-        field.value = original ?? '';
+        field.value = binary ? (Number.isInteger(original) ? 'known' : '') : original ?? '';
         throw error;
       }
       render(preserve(field));
@@ -516,9 +515,6 @@ document.addEventListener('change',event => {
   } else if (field.hasAttribute('data-letter-fact')) {
     if (field.checked) state.selectedFacts.push(field.value);
     else state.selectedFacts = state.selectedFacts.filter(id => id !== field.value);
-  } else if (field.dataset.materialFilter) {
-    state.materialView[field.dataset.materialFilter] = field.value;
-    render(preserve(field));
   }
 });
 
@@ -570,14 +566,6 @@ document.addEventListener('submit',event => {
       state.question = index < attempt.questions.length - 1 ? index + 1 : null;
       render();
       document.querySelector('#main')?.focus({ preventScroll:true });
-    });
-  } else if (form.id === 'material-form') {
-    event.preventDefault();
-    void mutate(event.submitter,async () => {
-      const material = await saveMaterial(form);
-      await load(false,true);
-      updateMaterialDialog(material);
-      notify('Черновик сохранён.');
     });
   }
 });
